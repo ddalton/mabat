@@ -6,6 +6,8 @@ All notable changes to Mabat are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-12
+
 ### Added
 
 - **A generated column in a composite key.** `#[view(generated)]` on one field of a composite key, such as the
