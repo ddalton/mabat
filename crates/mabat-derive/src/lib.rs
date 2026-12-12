@@ -45,7 +45,7 @@ pub fn derive_view(input: TokenStream) -> TokenStream {
 }
 
 enum Target {
-    View { table: String, key: String, filterable: Vec<String> },
+    View { table: String, key: String, filterable: Vec<(String, Option<Type>)> },
     Embedded,
     Sum { tag: String, strategy: Strategy, lenient: bool },
 }
@@ -290,7 +290,7 @@ fn parse_target(input: &DeriveInput) -> syn::Result<(Target, Databases)> {
     let mut table = None;
     let mut key = None;
     let mut embedded = false;
-    let mut filterable: Option<Vec<String>> = None;
+    let mut filterable: Option<Vec<(String, Option<Type>)>> = None;
     let mut tag = None;
     let mut strategy = None;
     let mut lenient = false;
@@ -322,13 +322,41 @@ fn parse_target(input: &DeriveInput) -> syn::Result<(Target, Databases)> {
             } else if meta.path.is_ident("embedded") {
                 embedded = true;
             } else if meta.path.is_ident("filterable") {
-                // Columns of the table that loads filter and order by without a field for them
-                let lit = meta.value()?.parse::<LitStr>()?;
-                let columns: Vec<String> =
-                    lit.value().split(',').map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect();
-                if columns.is_empty() {
-                    return Err(syn::Error::new(lit.span(), "expected column names, such as `\"status, created_at\"`"));
-                }
+                // Columns of the table that loads filter and order by without a field for them:
+                // `filterable = "status, created_at"`, or with the types of their values,
+                // `filterable(status: String, created_at: DateTime<Utc>)`
+                let columns: Vec<(String, Option<Type>)> = if meta.input.peek(syn::token::Paren) {
+                    let content;
+                    syn::parenthesized!(content in meta.input);
+                    let mut columns = Vec::new();
+                    while !content.is_empty() {
+                        let name: Ident = content.parse()?;
+                        content.parse::<syn::Token![:]>()?;
+                        columns.push((name.to_string(), Some(content.parse::<Type>()?)));
+                        if !content.is_empty() {
+                            content.parse::<syn::Token![,]>()?;
+                        }
+                    }
+                    if columns.is_empty() {
+                        return Err(meta.error("expected columns and their types, such as `status: String`"));
+                    }
+                    columns
+                } else {
+                    let lit = meta.value()?.parse::<LitStr>()?;
+                    let columns: Vec<(String, Option<Type>)> = lit
+                        .value()
+                        .split(',')
+                        .map(|c| (c.trim().to_string(), None))
+                        .filter(|(c, _)| !c.is_empty())
+                        .collect();
+                    if columns.is_empty() {
+                        return Err(syn::Error::new(
+                            lit.span(),
+                            "expected column names, such as `\"status, created_at\"`",
+                        ));
+                    }
+                    columns
+                };
                 filterable.get_or_insert_with(Vec::new).extend(columns);
             } else {
                 return Err(meta.error(
@@ -1448,7 +1476,7 @@ fn expand_view(
     ident: &Ident,
     table: &str,
     key: &str,
-    filterable: &[String],
+    filterable: &[(String, Option<Type>)],
     fields: &[ViewField],
     databases: Databases,
 ) -> syn::Result<TokenStream2> {
@@ -1571,12 +1599,26 @@ fn expand_view(
         }
         None => quote! { ::core::option::Option::None },
     };
+    // The type `by_key` takes: the type of the key field, any key without one
+    let key_type = match key_field {
+        Some(field) if field.generated => {
+            let ty = generic_argument(&field.ty, "Option").unwrap_or(&field.ty);
+            quote! { #ty }
+        }
+        Some(field) => {
+            let ty = &field.ty;
+            quote! { #ty }
+        }
+        None => quote! { __mabat::Key },
+    };
+    let (columns_type, columns_value) = columns(ident, fields, filterable, databases);
+    let filterable = filterable.iter().map(|(column, _)| column);
     let decoders = per_backend(databases, |backend| {
         quote! {
             impl __mabat::ViewDecoder<#backend> for #ident {
                 fn decode(
                     row: &<#backend as __mabat::__private::Database>::Row,
-                    node: &__mabat::Node<#backend>,
+                    node: &__mabat::__private::Node<#backend>,
                 ) -> ::core::result::Result<Self, __mabat::Error> {
                     #[allow(dead_code)]
                     type __Backend = #backend;
@@ -1593,7 +1635,7 @@ fn expand_view(
 
                 #[allow(unused_variables)]
                 fn decode_graph(
-                    node: &__mabat::Node<#backend>,
+                    node: &__mabat::__private::Node<#backend>,
                     graph: &mut __mabat::__private::GraphBuilder,
                     entity: bool,
                 ) -> ::core::result::Result<(), __mabat::Error> {
@@ -1607,7 +1649,7 @@ fn expand_view(
                 #[allow(unused_variables)]
                 fn decode_json(
                     row: &<#backend as __mabat::__private::Database>::Row,
-                    node: &__mabat::Node<#backend>,
+                    node: &__mabat::__private::Node<#backend>,
                 ) -> ::core::result::Result<__mabat::__private::JsonValue, __mabat::Error> {
                     #[allow(dead_code)]
                     type __Backend = #backend;
@@ -1674,7 +1716,16 @@ fn expand_view(
     Ok(quote! {
         #navigation
 
+        #columns_type
+
         impl __mabat::View for #ident {
+            type Key = #key_type;
+            type Columns = __Columns;
+
+            fn columns() -> __Columns {
+                #columns_value
+            }
+
             fn shape() -> &'static __mabat::__private::ViewShape {
                 static FIELDS: [__mabat::__private::Field; #count] = [#(#shapes),*];
                 static SHAPE: __mabat::__private::ViewShape = __mabat::__private::ViewShape {
@@ -1690,6 +1741,90 @@ fn expand_view(
 
         #decoders
     })
+}
+
+/// The struct of the columns of a view that loads filter by, and its value: a typed column per
+/// field that is a column, under the name of the field, then the `filterable` columns and the
+/// foreign keys of references under their own names, when the name is free.
+fn columns(
+    owner: &Ident,
+    fields: &[ViewField],
+    filterable: &[(String, Option<Type>)],
+    databases: Databases,
+) -> (TokenStream2, TokenStream2) {
+    // The set of databases a value of a type of the application is bound on
+    let set = (["Pg", "My", "Lite"].iter().zip(databases.0).filter(|(_, on)| *on))
+        .map(|(name, _)| Ident::new(name, Span::call_site()));
+    let set = quote! { (#(__mabat::filter::#set,)*) };
+    // A column of a type that a filter value has a variant for binds lists as one array
+    let typed = |ty: &Type| {
+        let ty = generic_argument(ty, "Option").unwrap_or(ty);
+        let last = match ty {
+            Type::Path(path) => path.path.segments.last(),
+            _ => None,
+        };
+        let known = last.is_some_and(|segment| {
+            let name = segment.ident.to_string();
+            let plain = matches!(segment.arguments, syn::PathArguments::None);
+            match name.as_str() {
+                "bool" | "i16" | "i32" | "i64" | "f32" | "f64" | "String" | "Uuid" | "NaiveDateTime" | "NaiveDate" => {
+                    plain
+                }
+                "DateTime" => generic_argument(ty, "DateTime").is_some_and(|zone| {
+                    matches!(zone, Type::Path(path) if path.path.segments.last().is_some_and(|s| s.ident == "Utc"))
+                }),
+                _ => false,
+            }
+        });
+        if known {
+            quote! { __mabat::filter::Column<#ty> }
+        } else {
+            quote! { __mabat::filter::CustomColumn<#ty, #set> }
+        }
+    };
+    let mut names: Vec<String> = Vec::new();
+    let mut declared = Vec::new();
+    let mut values = Vec::new();
+    let mut add = |name: &str, column: &str, ty: TokenStream2, new: TokenStream2| {
+        let Ok(member) = syn::parse_str::<Ident>(name) else { return };
+        if names.iter().any(|n| n == name) {
+            return;
+        }
+        names.push(name.to_string());
+        let doc = format!("The column `{column}`.");
+        declared.push(quote! { #[doc = #doc] pub #member: #ty });
+        values.push(quote! { #member: #new });
+    };
+    for field in fields {
+        if let (FieldSpec::Column { column }, Member::Named(_)) = (&field.spec, &field.member) {
+            let ty = typed(&field.ty);
+            add(&field.name, column, ty.clone(), quote! { <#ty>::new(#column) });
+        }
+    }
+    for (column, ty) in filterable {
+        match ty {
+            Some(ty) => {
+                let ty = typed(ty);
+                add(column, column, ty.clone(), quote! { <#ty>::new(#column) });
+            }
+            None => add(column, column, quote! { __mabat::filter::Col }, quote! { __mabat::filter::Col::new(#column) }),
+        }
+    }
+    for field in fields {
+        if let FieldSpec::ToOne { fk, .. } = &field.spec {
+            add(fk, fk, quote! { __mabat::filter::Col }, quote! { __mabat::filter::Col::new(#fk) });
+        }
+    }
+    let doc = format!("The columns of `{owner}` that loads filter by.");
+    let declared = quote! {
+        #[doc = #doc]
+        #[derive(Debug, Clone)]
+        #[non_exhaustive]
+        pub struct __Columns {
+            #(#declared),*
+        }
+    };
+    (declared, quote! { __Columns { #(#values),* } })
 }
 
 /// Methods that follow the references of a view's fields into a graph, named after the
@@ -1875,7 +2010,7 @@ fn expand_embedded(
                 #[allow(unused_variables)]
                 fn decode_embedded(
                     row: &<#backend as __mabat::__private::Database>::Row,
-                    node: &__mabat::Node<#backend>,
+                    node: &__mabat::__private::Node<#backend>,
                     prefix: &str,
                     field_index: usize,
                 ) -> ::core::result::Result<Self, __mabat::Error> {
@@ -1898,7 +2033,7 @@ fn expand_embedded(
                 #[allow(unused_variables)]
                 fn decode_embedded_json(
                     row: &<#backend as __mabat::__private::Database>::Row,
-                    node: &__mabat::Node<#backend>,
+                    node: &__mabat::__private::Node<#backend>,
                     prefix: &str,
                     field_index: usize,
                 ) -> ::core::result::Result<__mabat::__private::JsonValue, __mabat::Error> {
@@ -2185,7 +2320,7 @@ fn expand_sum(
                 #[allow(unused_variables)]
                 fn decode_embedded(
                     row: &<#backend as __mabat::__private::Database>::Row,
-                    node: &__mabat::Node<#backend>,
+                    node: &__mabat::__private::Node<#backend>,
                     prefix: &str,
                     field_index: usize,
                 ) -> ::core::result::Result<Self, __mabat::Error> {
@@ -2215,7 +2350,7 @@ fn expand_sum(
                 #[allow(unused_variables)]
                 fn decode_embedded_json(
                     row: &<#backend as __mabat::__private::Database>::Row,
-                    node: &__mabat::Node<#backend>,
+                    node: &__mabat::__private::Node<#backend>,
                     prefix: &str,
                     field_index: usize,
                 ) -> ::core::result::Result<__mabat::__private::JsonValue, __mabat::Error> {

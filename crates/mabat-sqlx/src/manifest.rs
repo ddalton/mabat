@@ -45,33 +45,47 @@ pub(crate) fn build<B: Backend>(view: &ViewEntry<B>) -> Result<(ViewManifest, Qu
     Ok((ViewManifest { name: view.shape.name.to_string(), queries }, plan))
 }
 
+/// A to-one reference that a query joins: the prefix of the aliases of its columns, its plan
+/// and the description of its view.
+struct JoinedView<'a, B: Backend> {
+    prefix: String,
+    plan: &'a QueryPlan,
+    description: Description<B>,
+}
+
+/// The references `plan` joins, and those the referenced views join themselves, which the
+/// query of `plan` selects as well.
+fn joined_views<'a, B: Backend>(
+    plan: &'a QueryPlan,
+    description: &Description<B>,
+    prefix: &str,
+    out: &mut Vec<JoinedView<'a, B>>,
+) {
+    for child in &plan.children {
+        let mabat_core::ChildQuery::Joined(target) = &child.query else { continue };
+        let Some((describe, _)) = description.child(child.field_index) else { continue };
+        let mut joined = Description::<B>::default();
+        describe(&mut joined);
+        let prefix = format!("{prefix}{}.", plan.shape.fields[child.field_index].name);
+        let at = out.len();
+        out.push(JoinedView { prefix: prefix.clone(), plan: target, description: Description::default() });
+        joined_views(target, &joined, &prefix, out);
+        out[at].description = joined;
+    }
+}
+
 fn add_query<B: Backend>(
     queries: &mut Vec<QueryManifest>,
     plan: &QueryPlan,
     describe: DescribeFn<B>,
     map_key: Option<&ColumnType>,
-    parent: Option<usize>,
+    parent: Option<(usize, Option<ParentJoin>)>,
 ) {
     let mut description = Description::<B>::default();
     describe(&mut description);
 
-    // The descriptions of the to-one references the query joins, by the prefix of their aliases
-    let joined: Vec<(&str, &str, Description<B>)> = plan
-        .children
-        .iter()
-        .filter_map(|child| match &child.query {
-            mabat_core::ChildQuery::Joined(target) => {
-                let (describe, _) = description.child(child.field_index)?;
-                let mut description = Description::<B>::default();
-                describe(&mut description);
-                let prefix = format!("{}.", plan.shape.fields[child.field_index].name);
-                let join = plan.joins.iter().find(|j| j.alias_prefix == prefix)?;
-                debug_assert_eq!(join.table, target.shape.table);
-                Some((join.alias_prefix.as_str(), join.table, description))
-            }
-            _ => None,
-        })
-        .collect();
+    let mut joined = Vec::new();
+    joined_views(plan, &description, "", &mut joined);
     let mut columns: Vec<ColumnManifest> = plan
         .columns
         .iter()
@@ -80,8 +94,9 @@ fn add_query<B: Backend>(
             // A column of a joined reference: a field of the referenced view, or its key
             let of_join = c.join.and_then(|j| {
                 let prefix = plan.joins[j].alias_prefix.as_str();
-                let (_, table, description) = joined.iter().find(|(p, ..)| *p == prefix)?;
-                Some((*table, alias.strip_prefix(prefix).and_then(|a| description.column_type(a))))
+                let view = joined.iter().find(|view| view.prefix == prefix)?;
+                let column = alias.strip_prefix(prefix).and_then(|a| view.description.column_type(a));
+                Some((view.plan.shape.table, column))
             });
             let (role, column) = match (alias.as_str(), &of_join) {
                 (_, Some((_, column))) => (Role::Field, *column),
@@ -140,7 +155,8 @@ fn add_query<B: Backend>(
     queries.push(QueryManifest {
         name: plan.query_name().to_string(),
         view: plan.shape.name.to_string(),
-        parent,
+        parent: parent.as_ref().map(|(index, _)| *index),
+        parent_join: parent.and_then(|(_, join)| join),
         link,
         table: plan.shape.table.to_string(),
         key_column: plan.shape.key_column.to_string(),
@@ -156,6 +172,28 @@ fn add_query<B: Backend>(
     let index = queries.len() - 1;
 
     // Queries that are repeated for the levels of a recursive collection appear once
+    add_children::<B>(queries, plan, &description, index, None);
+    // The queries below the joined references: their parent rows are rows of this query
+    for view in &joined {
+        let join = ParentJoin {
+            prefix: view.prefix.clone(),
+            table: view.plan.shape.table.to_string(),
+            key_column: view.plan.shape.key_column.to_string(),
+            key_alias: format!("{}{}", view.prefix, view.plan.key_alias),
+        };
+        add_children::<B>(queries, view.plan, &view.description, index, Some(join));
+    }
+}
+
+/// Add the queries of the child fields of `plan`, whose parent rows are rows of the query at
+/// `index`: of the columns of a joined reference with `join`.
+fn add_children<B: Backend>(
+    queries: &mut Vec<QueryManifest>,
+    plan: &QueryPlan,
+    description: &Description<B>,
+    index: usize,
+    join: Option<ParentJoin>,
+) {
     for child in &plan.children {
         let Some(child_plan) = child.plan() else { continue };
         let (describe, map_key) = match child.variant {
@@ -163,7 +201,7 @@ fn add_query<B: Backend>(
             Some(variant) => description.variant(child.field_index, variant).map(|describe| (describe, None)),
         }
         .expect("the description and the shape of a view have the same fields");
-        add_query::<B>(queries, child_plan, describe, map_key, Some(index));
+        add_query::<B>(queries, child_plan, describe, map_key, Some((index, join.clone())));
     }
 }
 

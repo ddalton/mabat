@@ -391,6 +391,69 @@ async fn joins_references_and_filters_by_declared_columns() {
     assert!(matches!(error, mabat::Error::ColumnNotSelected { .. }), "{error}");
 }
 
+/// An issue joined in the query of a comment, with its assignee joined as well and its comments
+/// loaded by a query below the join.
+#[derive(View, Debug, PartialEq)]
+#[view(table = "issue", filterable(done: bool))]
+struct IssueOfComment {
+    id: i64,
+    title: String,
+    #[view(to_one(fk = "assignee_id", join))]
+    assignee: Option<PersonView>,
+    #[view(child(fk = "issue_id", order_by = "id"))]
+    comments: Vec<CommentBody>,
+}
+
+#[derive(View, Debug, PartialEq)]
+#[view(table = "comment")]
+struct CommentBody {
+    body: String,
+}
+
+#[derive(View, Debug, PartialEq)]
+#[view(table = "comment")]
+struct CommentWithIssue {
+    id: i64,
+    body: String,
+    #[view(to_one(fk = "issue_id", join))]
+    issue: IssueOfComment,
+}
+
+#[tokio::test]
+async fn joined_views_load_what_they_contain_and_typed_columns_filter() {
+    let mut conn = setup().await;
+    sqlx::query("UPDATE issue SET assignee_id = ? WHERE id = 4").bind(person(1)).execute(&mut conn).await.unwrap();
+
+    let plan = mabat::plan::<CommentWithIssue>().unwrap();
+    assert_eq!(plan.query_count(), 2, "{}", plan.explain());
+    let mabat = Mabat::builder().register::<CommentWithIssue>().register::<IssueOfComment>();
+    let mabat = mabat.build(&mut conn).await.unwrap();
+    assert!(mabat.report().is_ok(), "{}", mabat.report());
+
+    let comments = mabat.load::<CommentWithIssue>().order_by("id").all(&mut conn).await.unwrap();
+    assert_eq!(comments.len(), 3);
+    assert_eq!((comments[0].issue.title.as_str(), &comments[0].issue.assignee), ("Crash", &None));
+    let bodies =
+        |comment: &CommentWithIssue| -> Vec<String> { comment.issue.comments.iter().map(|c| c.body.clone()).collect() };
+    assert_eq!(bodies(&comments[0]), ["seen", "me too"]);
+    assert_eq!(bodies(&comments[1]), ["seen", "me too"]);
+    assert_eq!((comments[2].issue.title.as_str(), &comments[2].issue.assignee), ("Old", &Some(ada())));
+    assert_eq!(bodies(&comments[2]), ["done"]);
+
+    // Typed columns: fields by their names, a filterable column with its type, a key of the key's type
+    let load = mabat.load::<CommentWithIssue>().filter_by(|c| c.body.like("%e%") & c.id.gt(1)).order_by("id");
+    assert_eq!(load.all(&mut conn).await.unwrap().iter().map(|c| c.id).collect::<Vec<_>>(), [2, 3]);
+    let done = mabat.load::<IssueOfComment>().filter_by(|issue| issue.done.eq(true)).all(&mut conn).await.unwrap();
+    assert_eq!(done.iter().map(|issue| issue.title.as_str()).collect::<Vec<_>>(), ["Old"]);
+    let one = mabat.load::<IssueOfComment>().by_key(1).one(&mut conn).await.unwrap();
+    assert_eq!(one.comments.len(), 2);
+    // A value of a type the filter has no variant for is bound as it is
+    let late = NaiveDate::from_ymd_opt(2026, 5, 15).unwrap();
+    let due = col("due").gt(mabat::filter::Value::custom(late));
+    let count = mabat::load_generated::<IssueOfComment>().filter(due).count(&mut conn).await.unwrap();
+    assert_eq!(count, 1);
+}
+
 #[derive(View, Debug, PartialEq)]
 #[view(table = "issue")]
 struct IssueLabel {

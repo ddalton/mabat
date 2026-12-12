@@ -744,19 +744,50 @@ where
         }
         let mut chain = ancestors;
         chain.push(plan);
+        load_children(runner, &mut node, plan, args, overrides, chain, &identity, String::new()).await?;
 
+        Ok(node)
+    })
+}
+
+type DoneFuture<'a> = Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>>;
+
+/// Load the rows of the child fields of `plan` for the rows of `node`. `chain` is the queries
+/// above and `plan` itself, and `prefix` the prefix of the aliases of the node's columns in
+/// its rows: empty for the rows of a query.
+#[allow(clippy::too_many_arguments)]
+fn load_children<'a, 'c: 'a, B: Backend>(
+    runner: &'a Runner<'c, B>,
+    node: &'a mut Node<B>,
+    plan: &'a QueryPlan,
+    args: &'a QueryArgs,
+    overrides: Option<&'a Overrides>,
+    chain: Vec<&'a QueryPlan>,
+    identity: &'a Arc<Identity>,
+    prefix: String,
+) -> DoneFuture<'a>
+where
+    B::Connection: Send,
+    B::Row: Send + Sync,
+{
+    Box::pin(async move {
         let concurrent = runner.concurrent() && !identity.graph;
         let mut pending = Vec::new();
         for child in &plan.children {
-            // A to-one reference the query joined: its rows are the rows of this query
+            // A to-one reference the query joined: its rows are the rows of this query, and
+            // what it contains or references is loaded by the keys in them
             if let ChildQuery::Joined(target) = &child.query {
                 let field = plan.shape.fields[child.field_index].name;
                 let path = join(&node.path, field);
-                let joined = Node::of(path, node.rows.clone(), target, &identity, &format!("{field}."))?;
-                attach(&mut node, plan, child.field_index, None, target, false, joined)?;
+                let prefix = format!("{prefix}{field}.");
+                let mut joined = Node::of(path, node.rows.clone(), target, identity, &prefix)?;
+                let mut below = chain.clone();
+                below.push(target);
+                load_children(runner, &mut joined, target, args, overrides, below, identity, prefix).await?;
+                attach(node, plan, child.field_index, None, target, false, joined)?;
                 continue;
             }
-            let Some(next) = next_child(&mut node, plan, child, &chain, &identity)? else { continue };
+            let Some(next) = next_child(node, plan, child, &chain, identity)? else { continue };
             if concurrent {
                 pending.push(next);
             } else {
@@ -768,26 +799,25 @@ where
                     overrides,
                     next.path,
                     &chain,
-                    &identity,
+                    identity,
                     next.graph_edge,
                 )
                 .await?;
-                attach(&mut node, plan, next.field_index, next.variant, next.target, next.graph_edge, child_node)?;
+                attach(node, plan, next.field_index, next.variant, next.target, next.graph_edge, child_node)?;
             }
         }
         if !pending.is_empty() {
             let loads = pending.iter_mut().map(|next| {
                 let keys = next.keys.take();
                 let path = std::mem::take(&mut next.path);
-                load_child(runner, next.target, args, keys, overrides, path, &chain, &identity, next.graph_edge)
+                load_child(runner, next.target, args, keys, overrides, path, &chain, identity, next.graph_edge)
             });
             let child_nodes = futures_util::future::try_join_all(loads).await?;
             for (next, child_node) in pending.into_iter().zip(child_nodes) {
-                attach(&mut node, plan, next.field_index, next.variant, next.target, next.graph_edge, child_node)?;
+                attach(node, plan, next.field_index, next.variant, next.target, next.graph_edge, child_node)?;
             }
         }
-
-        Ok(node)
+        Ok(())
     })
 }
 

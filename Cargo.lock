@@ -1241,7 +1241,7 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
 name = "mabat"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "mabat-core",
@@ -1259,7 +1259,7 @@ dependencies = [
 
 [[package]]
 name = "mabat-check"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1268,7 +1268,7 @@ dependencies = [
 
 [[package]]
 name = "mabat-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "mabat",
@@ -1281,14 +1281,14 @@ dependencies = [
 
 [[package]]
 name = "mabat-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "thiserror",
 ]
 
 [[package]]
 name = "mabat-derive"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -1298,7 +1298,7 @@ dependencies = [
 
 [[package]]
 name = "mabat-e2e"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "futures-util",
@@ -1312,7 +1312,7 @@ dependencies = [
 
 [[package]]
 name = "mabat-example-build"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "mabat",
  "mabat-check",
@@ -1322,7 +1322,7 @@ dependencies = [
 
 [[package]]
 name = "mabat-example-chinook"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-graphql",
  "axum",
@@ -1342,7 +1342,7 @@ dependencies = [
 
 [[package]]
 name = "mabat-graphql"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-graphql",
  "async-graphql-axum",
@@ -1358,7 +1358,7 @@ dependencies = [
 
 [[package]]
 name = "mabat-sqlx"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "arc-swap",
  "chrono",

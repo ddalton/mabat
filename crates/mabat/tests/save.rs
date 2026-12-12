@@ -71,7 +71,7 @@ struct TagCode {
 #[tokio::test]
 async fn columns_without_encode_fail_when_saved() {
     let Some(mut db) = setup("save_encode").await else { return };
-    let mut tag = mabat::load_generated::<TagCode>().by_key("bug").one(&mut db.conn).await.unwrap();
+    let mut tag = mabat::load_generated::<TagCode>().by_key_value("bug".into()).one(&mut db.conn).await.unwrap();
     assert_eq!(tag.label, "Bug");
     let error = mabat::save(&mut tag, &mut db.conn).await.unwrap_err();
     assert!(matches!(error, Error::Write { view: "TagCode", .. }), "{error}");

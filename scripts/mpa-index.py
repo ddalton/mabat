@@ -37,7 +37,8 @@ capabilities = [
     ("enums-with-data", "Rust enums with data, stored in columns or in a table per variant, decoded strictly", ["#[view(tag, strategy, lenient)]", "#[view(tag_value)]"], ["MPA-SUM-1", "MPA-SUM-2", "MPA-SUM-3", "MPA-SUM-4"]),
     ("json-columns", "Columns decoded and written as JSON with serde", ["#[view(json)]"], ["MPA-VIEW-6"]),
     ("to-one-references", "References to other views by foreign key, owned, boxed, shared or into a graph", ["#[view(to_one(fk))]", "Box<T>"], ["MPA-VIEW-8"]),
-    ("joined-references", "To-one references selected by the query of their view, with a LEFT JOIN, instead of a query of their own", ["#[view(to_one(fk, join))]"], ["MPA-VIEW-15", "MPA-PLAN-6"]),
+    ("joined-references", "To-one references selected by the query of their view, with a LEFT JOIN, instead of a query of their own; the referenced view loads its own collections and references below", ["#[view(to_one(fk, join))]"], ["MPA-VIEW-15", "MPA-PLAN-6"]),
+    ("typed-keys-and-filters", "Keys and filter values checked against the types of the view's fields when the program is compiled", ["Load::by_key", "Load::filter_by", "View::columns", "mabat::filter::Column"], ["MPA-LOAD-3", "MPA-LOAD-20"]),
     ("filterable-columns", "Columns loads filter and order by without a field for them, which overrides have to select, so that an override never breaks a filter", ["#[view(filterable)]", "Error::ColumnNotSelected"], ["MPA-VIEW-14", "MPA-LOAD-7", "MPA-OVR-3"]),
     ("qualified-tables", "Tables qualified by their schema", ['#[view(table = "schema.table")]'], ["MPA-VIEW-1"]),
     ("collections", "To-many collections, ordered, placed by index, or as maps", ["#[view(child(fk, order_by, index, key))]"], ["MPA-VIEW-9", "MPA-VIEW-10"]),
@@ -71,7 +72,7 @@ capabilities = [
 attributes = [
     ("table", "struct, variant", '#[view(table = "t")]', "The table of a view, or of a variant", ["MPA-VIEW-1", "MPA-SUM-3"]),
     ("key", "struct, variant", '#[view(key = "c")]', "The key column, id by default", ["MPA-VIEW-2", "MPA-SUM-3"]),
-    ("filterable", "struct", '#[view(filterable = "a, b")]', "Columns of the table that loads filter and order by without a field for them", ["MPA-VIEW-14", "MPA-LOAD-7"]),
+    ("filterable", "struct", '#[view(filterable = "a, b")] or #[view(filterable(a: T, b: U))]', "Columns of the table that loads filter and order by without a field for them, with the types of their values or not", ["MPA-VIEW-14", "MPA-LOAD-7", "MPA-LOAD-20"]),
     ("embedded", "struct", "#[view(embedded)]", "A struct stored in columns of the containing view, generic over types or not", ["MPA-VIEW-3", "MPA-VIEW-4"]),
     ("databases", "struct, enum", '#[view(databases = "postgres, mysql")]', "Limit the databases a view is decoded and encoded on", ["MPA-DB-2"]),
     ("tag", "enum", '#[view(tag = "c")]', "The column naming the variant", ["MPA-SUM-1"]),
@@ -100,8 +101,11 @@ attributes = [
 
 functions = [
     ("mabat::load_generated::<T>()", "Start a load of the generated queries", ["MPA-LOAD-1"]),
-    ("Load::by_key / by_keys", "Load by keys", ["MPA-LOAD-3"]),
+    ("Load::by_key / by_keys", "Load by keys of the type of the view's key field", ["MPA-LOAD-3"]),
+    ("Load::by_key_value / by_key_values", "Load by keys of any kind, for code generic over views", ["MPA-LOAD-3"]),
     ("Load::filter", "Filter the root rows", ["MPA-LOAD-4"]),
+    ("Load::filter_by / View::columns", "Filter the root rows by the view's typed columns", ["MPA-LOAD-20"]),
+    ("mabat::filter::Value::custom / custom_in", "A filter value of any type that SQLx binds", ["MPA-LOAD-4"]),
     ("Load::order_by / order_by_desc / limit / offset", "Order and page the root rows", ["MPA-LOAD-6"]),
     ("Load::nested", "Arguments of a nested collection", ["MPA-LOAD-9"]),
     ("Load::select", "Load a selection of fields, as JSON", ["MPA-JSON-3"]),

@@ -61,8 +61,14 @@ load, and an error ends it ([MPA-LOAD-18](../../spec/mpa/#mpa-load-18)).
 
 ## Keys
 
-`by_key` and `by_keys` restrict the root rows to keys: integers, strings or UUIDs, all of one type
+`by_key` and `by_keys` restrict the root rows to keys. They take the type of the view's key field, or what
+converts into it: with `id: i64`, `by_key(7)` and `by_key(id_as_i32)` compile and `by_key("seven")` does not
 ([MPA-LOAD-3](../../spec/mpa/#mpa-load-3)).
+
+- A view without a field for its key column takes any `mabat::Key`: an integer, a string or a UUID.
+- A key field of a type of your own, such as `TaskId`, needs `impl From<TaskId> for mabat::Key`.
+- Code that is generic over views loads with `by_key_value` and `by_key_values`, which take `Key` values and
+  check their kind when the load runs.
 
 ## Filters
 
@@ -90,6 +96,33 @@ let open = mabat.load::<TaskRow>().filter(col("status").eq("open")).all(&mut con
 ```
 
 `mabat::load_generated`, which never runs an override, accepts any column of the table.
+
+### Typed columns
+
+`filter_by` builds the condition from the view's own columns, so a misspelled column or a value of the wrong
+type does not compile ([MPA-LOAD-20](../../spec/mpa/#mpa-load-20)):
+
+```rust
+#[derive(View)]
+#[view(table = "task", filterable(status: Status, created_at: DateTime<Utc>))]
+struct TaskRow { id: i64, name: String, priority: i32 }
+
+let urgent = mabat.load::<TaskRow>()
+    .filter_by(|task| task.status.eq(Status::Open) & task.priority.ge(3) & task.name.ilike("%release%"))
+    .all(&mut conn)
+    .await?;
+```
+
+- A field that is a column is there under the field's name, with the field's type; `Option<T>` compares as `T`.
+- `filterable` columns and the foreign keys of references (`owner_id`) are there under their column names. A
+  `filterable` column declared without a type takes any value, as `col` does.
+- A type of your own, such as an enum that implements `sqlx::Type`, or a decimal, is compared as it is: no
+  conversion to write. A list of such values is compared value by value, not as one array.
+- `TaskRow::columns()` returns the same columns outside a load, for nested arguments and for
+  `order_by(TaskRow::columns().name.name())`.
+
+`col("c")` remains for columns named when the program runs. For a value of a type it has no variant for, wrap it:
+`col("total").gt(Value::custom(amount))`.
 
 ## Ordering and paging
 

@@ -401,9 +401,10 @@ pub fn render(plan: &QueryPlan, root: &RootOptions, render: &Render) -> String {
     // to a row that is gone, selects NULLs
     for (i, join) in plan.joins.iter().enumerate() {
         let alias = join_alias(i);
+        let from = join.from.map_or_else(|| TABLE_ALIAS.to_string(), join_alias);
         let _ = write!(
             sql,
-            "{clause}LEFT JOIN {} AS {alias} ON {alias}.{} = {TABLE_ALIAS}.{}",
+            "{clause}LEFT JOIN {} AS {alias} ON {alias}.{} = {from}.{}",
             dialect.quote_table(join.table),
             q(join.key_column),
             q(join.fk)

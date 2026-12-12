@@ -30,7 +30,7 @@ use crate::overrides::OverrideFile;
 use crate::report::Report;
 
 /// The version of the manifest format.
-pub const FORMAT: u32 = 3;
+pub const FORMAT: u32 = 4;
 
 /// The views of an application and the queries that fill them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +59,10 @@ pub struct QueryManifest {
     /// The index of the parent query in [`ViewManifest::queries`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<usize>,
+    /// For a query below a to-one reference that the parent query joins: the reference, whose
+    /// columns in the parent query hold the keys this query is linked by (format 4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_join: Option<ParentJoin>,
     pub link: LinkManifest,
     /// The table the rows come from, and its key column (format 2).
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -74,6 +78,18 @@ pub struct QueryManifest {
     /// [filterable](Role::Filter) columns, which the query that runs leaves out.
     pub sql: String,
     pub columns: Vec<ColumnManifest>,
+}
+
+/// A to-one reference that a query joins, as the parent of the queries below it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParentJoin {
+    /// The prefix of the aliases of the reference's columns in the parent query: `owner.`.
+    pub prefix: String,
+    /// The table of the referenced view, and its key column.
+    pub table: String,
+    pub key_column: String,
+    /// The alias of its key column in the parent query: `owner.id`.
+    pub key_alias: String,
 }
 
 /// How a query is linked to its parent query, see `mabat_core::Link`.

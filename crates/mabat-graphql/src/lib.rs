@@ -200,7 +200,7 @@ where
                     None => mabat::load_generated::<T>(),
                 };
                 if !request.keys.is_empty() {
-                    load = load.by_keys(request.keys);
+                    load = load.by_key_values(request.keys);
                 }
                 for (path, nested) in request.nested {
                     load = load.nested(path, nested);

@@ -6,6 +6,40 @@ All notable changes to Mabat are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Typed filter columns.** `Load::filter_by(|task| task.status.eq("open") & task.priority.ge(3))` builds a
+  condition from the view's own columns, which the derive generates (`View::Columns`, `View::columns()`): a
+  column the view does not have, and a value of another type than the column's, are compile errors.
+  `filterable(status: String, created_at: DateTime<Utc>)` gives filterable columns their types.
+- **Filter values of any type.** `mabat::filter::Value::custom(v)` compares a column with a value of any type
+  that SQLx binds, such as a decimal or an enum of the application, and typed columns of such types do it
+  without a conversion. `Value::custom_in` is for a type that only some of the enabled databases bind.
+- **Joined references load what they contain.** A view joined with `to_one(fk, join)` can have collections,
+  references and variant tables of its own, which load by queries below the joined row, and `join` references
+  of its own, which the same query joins. `explain`, the manifest and the checks of overrides follow them.
+- `Load::by_key_value` and `Load::by_key_values`, for code that is generic over views.
+
+### Changed
+
+- **Breaking: `by_key` and `by_keys` take the type of the view's key field** (`View::Key`), or what converts
+  into it. A key of another type, such as a string for `id: i64`, was an error of the database or
+  `Error::MixedKeys` when the load ran and is now a compile error. A view without a field for its key column
+  takes any `Key`, as before. A key field of a type of your own needs `impl From<YourKey> for mabat::Key`, or
+  the load uses `by_key_value`.
+- **Breaking: `View` has the associated types `Key` and `Columns` and the function `columns`.** The derive
+  generates them; a `View` implemented by hand has to add them.
+- **Breaking: `Key` and `filter::Value` are `#[non_exhaustive]`**, so that kinds of key and of value can be
+  added in minor versions. `filter::Col`'s methods take `&self`.
+- **Breaking: `mabat::Node`, `mabat::RowWrite` and `mabat::Written` are no longer exported.** Only the code the
+  derive generates used them. The methods of `ViewDecoder`, `ViewEncoder`, `EmbeddedDecoder` and
+  `EmbeddedEncoder` that the derive implements are hidden from the documentation and are not part of the API;
+  the traits remain, as bounds for code generic over views.
+- **The manifest is format 4**: a query below a joined reference records the reference it is linked by. Write
+  the manifest again; manifests of earlier formats are still read.
+- A `join` reference that leads back to itself now fails to plan with `PlanError::UnsupportedJoin`. Before, it
+  overflowed the stack.
+
 ## [0.2.0] - 2026-12-11
 
 ### Added

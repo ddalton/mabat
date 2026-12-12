@@ -485,6 +485,7 @@ macro_rules! bind_each {
                     Value::Timestamptz(v) => query.bind(v),
                     Value::Timestamp(v) => query.bind(v),
                     Value::Date(v) => query.bind(v),
+                    Value::Custom(v) => v.bind(query),
                 }
             }
             for value in values {

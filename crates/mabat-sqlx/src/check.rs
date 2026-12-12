@@ -74,11 +74,16 @@ pub(crate) async fn check<B: Backend>(
         for query in &view.queries {
             let link_class = query.parent.and_then(|p| {
                 let parent = classes[p].as_ref()?;
+                // The parent rows are those of the parent query, or of a reference it joins
+                let join = query.parent_join.as_ref();
                 match &query.link {
                     LinkManifest::Child { .. } | LinkManifest::Variant { .. } => {
-                        parent.get(&view.queries[p].key_alias).copied()
+                        parent.get(join.map_or(&view.queries[p].key_alias, |join| &join.key_alias)).copied()
                     }
-                    LinkManifest::ToOne { ref_alias } => parent.get(ref_alias).copied(),
+                    LinkManifest::ToOne { ref_alias } => match join {
+                        Some(join) => parent.get(&format!("{}{ref_alias}", join.prefix)).copied(),
+                        None => parent.get(ref_alias).copied(),
+                    },
                     LinkManifest::Root => None,
                 }
             });
@@ -228,6 +233,24 @@ impl Query<'_> {
         }
     }
 
+    /// Whether the column holds the keys a query below is linked by: the key or a reference of
+    /// a to-one reference that this query joins.
+    fn links_below(&self, alias: &str) -> bool {
+        self.view.queries.iter().any(|below| {
+            let Some(join) = &below.parent_join else { return false };
+            let parent = below.parent.map(|p| &self.view.queries[p]);
+            if !parent.is_some_and(|parent| std::ptr::eq(parent, self.query)) {
+                return false;
+            }
+            match &below.link {
+                LinkManifest::ToOne { ref_alias } => {
+                    alias.strip_prefix(join.prefix.as_str()) == Some(ref_alias.as_str())
+                }
+                _ => alias == join.key_alias,
+            }
+        })
+    }
+
     /// The columns a query selects: an override also selects the computed fields, which the
     /// generated query cannot.
     fn expected(&self, overridden: bool) -> Vec<Expected<'_>> {
@@ -238,7 +261,7 @@ impl Query<'_> {
             .map(|c| {
                 let key = match c.role {
                     Role::Key | Role::Parent | Role::Reference => true,
-                    Role::Field => c.alias == self.query.key_alias,
+                    Role::Field => c.alias == self.query.key_alias || self.links_below(&c.alias),
                     Role::Index | Role::MapKey | Role::Computed | Role::Filter => false,
                 };
                 Expected { alias: &c.alias, column: c.r#type.as_ref(), optional: c.optional, key }

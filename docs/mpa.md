@@ -86,7 +86,7 @@ issues and AI assistants can cite.
 | `#[view(table = "t")]` | struct | MPA-VIEW-1 |
 | `#[view(key = "c")]` | struct | MPA-VIEW-2 |
 | `#[view(embedded)]` | struct | MPA-VIEW-3 |
-| `#[view(filterable = "a, b")]` | struct | MPA-VIEW-14 |
+| `#[view(filterable = "a, b")]`, `filterable(a: T, b: U)` | struct | MPA-VIEW-14 |
 | `#[view(tag = "c")]`, `strategy`, `lenient` | enum | section 4 |
 | `#[view(databases = "…")]` | any | MPA-DB-2 |
 
@@ -111,6 +111,8 @@ issues and AI assistants can cite.
   `$filter.<column>` (MPA-OVR-3), so that the filters of a load apply whichever SQL runs; the scaffolded SQL of the
   manifest selects them. The checks require them of overrides (M0102) and find a column that does not exist
   (M0103, or M0202 against a snapshot). On an embedded struct it is a compile error.
+  `filterable(status: String, created_at: DateTime<Utc>)` names them with the types of their values, which
+  types them in the view's columns (MPA-LOAD-20); both forms MAY be used together.
 
 ### 3.2 Field attributes
 
@@ -140,9 +142,10 @@ issues and AI assistants can cite.
   a `depth`, recursion on a `Ref<T>`, and a `Box` of anything but an owned view are compile errors.
 - **MPA-VIEW-15** `to_one(fk = "c", join)` selects the referenced row in the query of the view that references
   it, with a `LEFT JOIN`, instead of a query of its own (MPA-PLAN-6): one round trip less for each such
-  reference. The referenced view MUST have only columns and embedded values in its row: a view with collections,
-  references or variant tables of its own fails to plan (`PlanError::UnsupportedJoin`). `join` with `depth`,
-  `recursive` or a `Ref<T>` is a compile error. The field's type, its `Option`, and what `save` writes (the
+  reference. The referenced view MAY have collections, references and variant tables of its own, which load by
+  queries below the joined row, and `join` references of its own, which the same query joins. A join that leads
+  back to itself (`manager: Option<Box<Employee>>` in `Employee`) fails to plan (`PlanError::UnsupportedJoin`):
+  it has no levels to stop at. `join` with `depth`, `recursive` or a `Ref<T>` is a compile error. The field's type, its `Option`, and what `save` writes (the
   foreign key) are those of MPA-VIEW-8.
 - **MPA-VIEW-9** A `child` field is a collection of another view, loaded by a child query whose rows have `fk`
   equal to this row's key. Its arguments:
@@ -205,12 +208,20 @@ let tasks = mabat::load_generated::<TaskView>()
 - **MPA-LOAD-2** Terminals: `all` (every match), `one` (exactly one, else `Error::NotFound` or
   `Error::TooManyRows`), `optional` (at most one), `count` (`SELECT count(*)` of the root query, ignoring order and
   paging), `graph` (MPA-LOAD-14) and `json` (section 8).
-- **MPA-LOAD-3** `by_key` and `by_keys` restrict the root rows to keys. Keys of different types in one load fail
-  with `Error::MixedKeys`; an empty `by_keys` loads nothing without a query.
+- **MPA-LOAD-3** `by_key` and `by_keys` restrict the root rows to keys; an empty `by_keys` loads nothing without
+  a query. They take the type of the view's key field (`View::Key`: `i64` for `id: i64`, the inner type of a
+  `generated` key), or what converts into it, so a key of another type is a compile error. The key type MUST
+  convert into `mabat::Key`; a view without a field for its key column takes any `Key`. `by_key_value` and
+  `by_key_values` take `Key` values for any view, for code generic over views; with them, keys of different
+  kinds in one load fail with `Error::MixedKeys`.
 - **MPA-LOAD-4** `filter(condition)` restricts the root rows; several calls all apply. Conditions are built with
   `mabat::filter::col("c")`: `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `is_null`, `is_not_null`, `is_in`, `not_in`,
   `like`, `ilike`, combined with `&` (`and`), `|` (`or`), `!`, `Condition::all` and `Condition::any`. Every value is
-  a bound parameter.
+  a bound parameter. A value is a `mabat::filter::Value`: its variants convert from booleans, integers, floats,
+  text, UUIDs and chrono dates and times, and `Value::custom(v)` holds a value of any other type that SQLx binds
+  (a decimal, an enum of the application). A list of custom values is compared value by value, not as one array.
+  `Value::custom_in::<D, _>` is for a type that only the databases of the set `D` bind (`(Pg,)`), in a program
+  that enables others.
 - **MPA-LOAD-5** `ilike` is `ILIKE` on PostgreSQL and `LOWER(c) LIKE LOWER(?)` elsewhere. `is_in` with an empty
   list matches nothing, `not_in` with an empty list everything; a NULL column matches neither.
 - **MPA-LOAD-6** `order_by`, `order_by_desc`, `limit` and `offset` order and page the root rows.
@@ -283,6 +294,14 @@ let tasks = mabat::load_generated::<TaskView>()
   Every parameter MUST have a value and every value a parameter, else `Error::Params`. Filters, order, paging,
   `count` and streams apply to its rows as a subquery. Unlike an override, it is not checked beforehand: a missing
   alias fails when it runs.
+- **MPA-LOAD-20** `filter_by(|c| condition)` restricts the root rows as `filter` does, with the view's columns
+  `c` (`View::Columns`, also `T::columns()`): a field per column of the view's fields, named after the field
+  and typed by it, then its `filterable` columns and the foreign keys of its references under their own names
+  when the name is free. A column that is not there, and a value that does not convert into the column's type,
+  are compile errors. A column whose type `Value` has a variant for is a `Column<T>`; of any other type a
+  `CustomColumn<T, D>`, whose values are bound as custom values on the databases of the view (MPA-LOAD-4);
+  a `filterable` column named without a type, and a foreign key, is an untyped `Col`. The columns of embedded
+  structs, tuple fields and JSON fields are not included.
 
 ## 6. Query planning
 
@@ -311,7 +330,11 @@ let tasks = mabat::load_generated::<TaskView>()
   key as `owner.id`, or `owner.$key` when no field holds it). The foreign key is still selected as `$ref.<field>`.
   A NULL or dangling foreign key selects NULLs: `None` for an `Option`, `Error::MissingReference` otherwise. The
   joined view is not a query: it has no name and no override, an override of the query that joins it selects its
-  columns, and filters and orders name only the columns of the query's own table.
+  columns, and filters and orders name only the columns of the query's own table. A joined view's own `join`
+  references are joined by the same query, on the joined table (`owner.team.name`). Its collections, its other
+  references and its variant tables are queries below it, named by their paths (`owner.tasks`) and batched by the
+  keys in the joined columns (`owner.id`, `owner.$ref.team`); an override of them is checked against those
+  columns (MPA-OVR-4).
 
 ## 7. Overrides
 
@@ -545,8 +568,8 @@ Mabat 0.2 does not do the following; tools SHOULD NOT generate code that relies 
 - **MPA-NOT-10** Removed: `save_graph_changes` saves only the changed entities of a graph (MPA-WRITE-20).
 - **MPA-NOT-11** Composite keys: a view has one key column, and a foreign key is one column. A table whose
   primary key has several columns is read through a database view, or an override, that gives each row one key.
-- **MPA-NOT-12** Joining a reference whose view has collections, references or variant tables of its own
-  (MPA-VIEW-15), and filtering or ordering by the columns of a joined reference.
+- **MPA-NOT-12** A `join` reference that leads back to itself (MPA-VIEW-15), and filtering or ordering by the
+  columns of a joined reference.
 
 ## 13. Schema snapshots
 
@@ -564,7 +587,9 @@ the schema without a database.
   when they differ, so that CI can tell when the snapshot is out of date.
 - **MPA-SCH-3** The manifest of the views (MPA-OVR-8) records, for each query, its table and key column, the
   column behind each alias, and the foreign key and link table of each collection, so that views can be checked
-  against a snapshot. It is format 2; manifests of format 1, without them, are still read.
+  against a snapshot. They came with format 2. The format is now 4: format 3 added the table of the columns of a
+  joined reference and the filterable columns, and format 4 the joined reference above a query
+  (MPA-PLAN-6). Manifests of the earlier formats are still read.
 - **MPA-SCH-4** `mabat check --manifest mabat/views.json --snapshot mabat/schema.json`, or
   `Manifest::check_snapshot`, checks the views against a snapshot with no database, and reports what it finds as
   diagnostics (section 11): a table (M0201) or column (M0202) that a query reads and the schema lacks; a column
