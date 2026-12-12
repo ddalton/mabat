@@ -1414,12 +1414,16 @@ fn compare<B: Backend>(plan: &QueryPlan, actual: &[B::Row], expected: &[B::Row])
         .map(|c| c.alias.as_str())
         .filter(|alias| actual.first().is_none_or(|row| B::find_column(row, alias).is_some()))
         .collect();
-    let group_alias = match plan.link {
-        Link::Child { .. } => PARENT_ALIAS,
-        _ => plan.key_alias.as_str(),
+    // The rows of a collection are compared parent by parent, other rows key by key: by the
+    // columns of a composite key together
+    let group_aliases: Vec<String> = match plan.link {
+        Link::Child { .. } => mabat_core::part_aliases(PARENT_ALIAS, plan.key_params()),
+        _ => plan.key_aliases().map(str::to_string).collect(),
     };
-    let actual = grouped::<B>(actual, &aliases, group_alias)?;
-    let expected = grouped::<B>(expected, &aliases, group_alias)?;
+    let group_alias = group_aliases.join(", ");
+    let group_alias = group_alias.as_str();
+    let actual = grouped::<B>(actual, &aliases, &group_aliases)?;
+    let expected = grouped::<B>(expected, &aliases, &group_aliases)?;
     if actual.len() != expected.len() {
         return Err(format!("{} groups of rows, expected {}", actual.len(), expected.len()));
     }
@@ -1454,7 +1458,7 @@ fn compare<B: Backend>(plan: &QueryPlan, actual: &[B::Row], expected: &[B::Row])
 fn grouped<B: Backend>(
     rows: &[B::Row],
     aliases: &[&str],
-    group_alias: &str,
+    group_aliases: &[String],
 ) -> Result<HashMap<Vec<u8>, Vec<RowValues>>, String> {
     let mut groups: HashMap<Vec<u8>, Vec<RowValues>> = HashMap::new();
     for row in rows {
@@ -1462,7 +1466,16 @@ fn grouped<B: Backend>(
             let ordinal = B::find_column(row, alias).ok_or_else(|| format!("no column {alias}"))?;
             B::encoded(row, ordinal).map_err(|e| e.to_string())
         };
-        let key = value(group_alias)?.unwrap_or_default();
+        // The values of the columns of the key, each after its length so that they do not run
+        // into each other; a key of one column is its value
+        let mut key = Vec::new();
+        for alias in group_aliases {
+            let part = value(alias)?.unwrap_or_default();
+            if group_aliases.len() > 1 {
+                key.extend((part.len() as u64).to_le_bytes());
+            }
+            key.extend(part);
+        }
         let values = aliases.iter().map(|alias| value(alias)).collect::<Result<_, _>>()?;
         groups.entry(key).or_default().push(values);
     }

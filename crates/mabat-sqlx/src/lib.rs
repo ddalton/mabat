@@ -165,16 +165,6 @@ pub fn load_generated<T: View>() -> Load<T> {
     Load::new(Source::Generated)
 }
 
-/// The former name of [`load_generated`].
-#[deprecated(
-    since = "0.2.0",
-    note = "renamed `load_generated`: it runs the generated queries only and ignores a registry's overrides; \
-            load with `Mabat::load` in an application that has a registry"
-)]
-pub fn load<T: View>() -> Load<T> {
-    load_generated()
-}
-
 /// Save a value as an aggregate, in a transaction (a savepoint if the connection is in one):
 /// insert its row, or update the row with its key, then make what it owns match the value.
 ///

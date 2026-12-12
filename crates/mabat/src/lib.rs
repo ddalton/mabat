@@ -359,9 +359,6 @@ pub mod query {
     pub use mabat_core::{ChildPlan, ChildQuery, Link, PlanError, QueryPlan, SelectColumn};
 }
 
-#[allow(deprecated)]
-pub use mabat_sqlx::load;
-
 #[doc(hidden)]
 pub use mabat_sqlx::__private;
 

@@ -10,14 +10,13 @@
 use std::time::{Duration, Instant};
 
 use mabat::View;
-use mabat::filter::col;
 use sqlx::{Connection, Executor, PgConnection};
 
 const ROOTS: i64 = 1_000;
 const CHILDREN: i64 = 10;
 
 #[derive(View, Debug, Clone, PartialEq)]
-#[view(table = "task")]
+#[view(table = "task", filterable(parent_id: i64))]
 struct Task {
     id: i64,
     name: String,
@@ -87,8 +86,12 @@ async fn main() {
     let existing = all_at_once(&mut conn, &mut values).await;
     println!("save_all:           {new:>10.1?} new, {existing:>10.1?} existing ({rows} rows)");
 
-    let roots =
-        mabat::load_generated::<Task>().filter(col("parent_id").is_null()).order_by("id").all(&mut conn).await.unwrap();
+    let roots = mabat::load_generated::<Task>()
+        .filter_by(|t| t.parent_id.is_null())
+        .order_by("id")
+        .all(&mut conn)
+        .await
+        .unwrap();
     assert_eq!(roots, values);
     conn.execute(sqlx::AssertSqlSafe(format!("DROP SCHEMA \"{schema}\" CASCADE"))).await.unwrap();
 }

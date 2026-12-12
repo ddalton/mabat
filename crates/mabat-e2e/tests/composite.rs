@@ -1,7 +1,9 @@
 //! Composite keys on every database: loading by tuples of keys, collections, links and
-//! references by several columns, and saving and deleting them.
+//! references by several columns, streams, graphs, enums in a table per variant, concurrent
+//! loads, overrides with shadow mode, schema snapshots, and saving and deleting.
 
-use mabat::{Conn, Key, Mabat, View, ViewEncoder};
+use futures_util::TryStreamExt;
+use mabat::{Conn, Key, Mabat, Pooled, Ref, View, ViewDecoder, ViewEncoder};
 use sqlx::{AssertSqlSafe, Connection, Executor};
 
 const SCHEMA: &str = r#"
@@ -14,7 +16,15 @@ CREATE TABLE order_line (
     line_no  INT NOT NULL,
     product  VARCHAR(50) NOT NULL,
     quantity INT NOT NULL,
+    packing  VARCHAR(10) NOT NULL DEFAULT 'none',
     PRIMARY KEY (order_id, line_no)
+);
+CREATE TABLE boxed (
+    order_id BIGINT NOT NULL,
+    line_no  INT NOT NULL,
+    box_size INT NOT NULL,
+    PRIMARY KEY (order_id, line_no),
+    FOREIGN KEY (order_id, line_no) REFERENCES order_line (order_id, line_no)
 );
 CREATE TABLE allocation (
     order_id  BIGINT NOT NULL,
@@ -43,7 +53,8 @@ CREATE TABLE shipment (
     FOREIGN KEY (order_id, line_no) REFERENCES order_line (order_id, line_no)
 );
 INSERT INTO orders VALUES (1, 'Ada'), (2, 'Grace');
-INSERT INTO order_line VALUES (1, 1, 'bolt', 10), (1, 2, 'nut', 20), (2, 1, 'gear', 3);
+INSERT INTO order_line VALUES (1, 1, 'bolt', 10, 'none'), (1, 2, 'nut', 20, 'none'), (2, 1, 'gear', 3, 'boxed');
+INSERT INTO boxed VALUES (2, 1, 40);
 INSERT INTO allocation VALUES (1, 1, 1, 'north'), (1, 1, 2, 'south'), (2, 1, 1, 'east');
 INSERT INTO tag VALUES (1, 'fragile'), (2, 'heavy');
 INSERT INTO line_tag VALUES (1, 1, 1), (1, 1, 2), (2, 1, 2);
@@ -125,6 +136,119 @@ struct ShipmentJoined {
     id: i64,
     #[view(to_one(fk = "order_id, line_no", join))]
     line: Option<Stock>,
+}
+
+/// A view whose key is not the primary key of its table: a snapshot check warns.
+#[derive(View, Debug, PartialEq, Clone)]
+#[view(table = "order_line", key = "order_id")]
+struct LineByOrder {
+    product: String,
+}
+
+/// How a line is packed: in a table per variant, whose key is the composite key of the line.
+#[derive(View, Debug, PartialEq, Clone)]
+#[view(tag = "packing", strategy = "table_per_variant")]
+enum Packing {
+    #[view(tag_value = "none")]
+    Loose,
+    #[view(table = "boxed", key = "order_id, line_no", tag_value = "boxed")]
+    Boxed { box_size: i32 },
+}
+
+#[derive(View, Debug, PartialEq, Clone)]
+#[view(table = "order_line", key = "order_id, line_no")]
+struct PackedLine {
+    order_id: i64,
+    line_no: i32,
+    product: String,
+    #[view(embed)]
+    packing: Packing,
+}
+
+/// Lines and their allocations as a graph: entities are identified by their composite keys.
+#[derive(View, Debug)]
+#[view(table = "order_line", key = "order_id, line_no")]
+struct LineNode {
+    order_id: i64,
+    line_no: i32,
+    product: String,
+    #[view(child(fk = "order_id, line_no", order_by = "seq"))]
+    allocations: Vec<Ref<AllocationNode>>,
+}
+
+#[derive(View, Debug)]
+#[view(table = "allocation", key = "order_id, line_no, seq")]
+struct AllocationNode {
+    seq: i32,
+    warehouse: String,
+    #[view(to_one(fk = "order_id, line_no"))]
+    line: Ref<LineNode>,
+}
+
+/// Streams and graphs, before anything is saved.
+async fn streams_and_graphs<C: Conn>(conn: &mut C)
+where
+    Line: ViewDecoder<C::Backend>,
+    LineNode: ViewDecoder<C::Backend>,
+{
+    // A stream reads the keys, then loads them a batch at a time, in order
+    let all = mabat::load_generated::<Line>().order_by("product").all(conn).await.unwrap();
+    assert_eq!(all.iter().map(|l| l.product.as_str()).collect::<Vec<_>>(), ["bolt", "gear", "nut"]);
+    for batch_size in [1, 2, 10] {
+        let load = mabat::load_generated::<Line>().order_by("product").batch_size(batch_size);
+        let streamed: Vec<Line> = load.stream(conn).try_collect().await.unwrap();
+        assert!(streamed == all, "batch size {batch_size}");
+    }
+    let load = mabat::load_generated::<Line>().filter_by(|l| l.quantity.ge(10)).order_by_desc("quantity");
+    let streamed: Vec<Line> = load.batch_size(1).stream(conn).try_collect().await.unwrap();
+    assert_eq!(streamed.iter().map(|l| (l.order_id, l.line_no)).collect::<Vec<_>>(), [(1, 2), (1, 1)]);
+
+    // A graph: the allocations of a line reference the entity of the line, fetched once
+    let graph = mabat::load_generated::<LineNode>().by_key((1, 1)).graph(conn).await.unwrap();
+    let root = graph.root().unwrap();
+    assert_eq!((root.order_id, root.line_no, root.product.as_str()), (1, 1, "bolt"));
+    let allocations: Vec<&AllocationNode> = root.allocations(&graph).collect();
+    let found: Vec<(i32, &str)> = allocations.iter().map(|a| (a.seq, a.warehouse.as_str())).collect();
+    assert_eq!(found, [(1, "north"), (2, "south")]);
+    assert!(allocations.iter().all(|a| std::ptr::eq(a.line(&graph), root)));
+    assert_eq!((graph.count::<LineNode>(), graph.count::<AllocationNode>()), (1, 2));
+    let graph = mabat::load_generated::<LineNode>().order_by("product").graph(conn).await.unwrap();
+    assert_eq!((graph.count::<LineNode>(), graph.count::<AllocationNode>()), (3, 3));
+    // As JSON, an entity is named by its view and the values of its key
+    let json = mabat::load_generated::<LineNode>().by_key((2, 1)).graph_json(conn).await.unwrap();
+    assert_eq!(json[0]["$id"], "LineNode:2/1");
+    assert_eq!(json[0]["allocations"][0]["line"], serde_json::json!({ "$ref": "LineNode:2/1" }));
+}
+
+/// An enum in a table per variant, under a composite key: loaded, changed and removed.
+async fn variants<C: Conn>(conn: &mut C)
+where
+    C::Backend: Send,
+    <C::Backend as sqlx::Database>::Connection: Send,
+    PackedLine: ViewEncoder<C::Backend>,
+{
+    let load = |order_id: i64, line_no: i32| mabat::load_generated::<PackedLine>().by_key((order_id, line_no));
+    let gear = load(2, 1).one(conn).await.unwrap();
+    assert_eq!(gear.packing, Packing::Boxed { box_size: 40 });
+    let lines = mabat::load_generated::<PackedLine>().by_keys([(1, 2), (2, 1)]).order_by("product").all(conn).await;
+    let packings: Vec<Packing> = lines.unwrap().into_iter().map(|l| l.packing).collect();
+    assert_eq!(packings, [Packing::Boxed { box_size: 40 }, Packing::Loose]);
+
+    // The row of a variant is written with the key of its line, and deleted with its variant
+    let mut nut = load(1, 2).one(conn).await.unwrap();
+    assert_eq!(nut.packing, Packing::Loose);
+    nut.packing = Packing::Boxed { box_size: 12 };
+    mabat::save(&mut nut, conn).await.unwrap();
+    assert_eq!(load(1, 2).one(conn).await.unwrap().packing, Packing::Boxed { box_size: 12 });
+    let mut after = nut.clone();
+    after.packing = Packing::Boxed { box_size: 24 };
+    mabat::save_changes(&nut, &mut after, conn).await.unwrap();
+    assert_eq!(load(1, 2).one(conn).await.unwrap().packing, Packing::Boxed { box_size: 24 });
+    let mut gear = gear;
+    gear.packing = Packing::Loose;
+    mabat::save(&mut gear, conn).await.unwrap();
+    assert_eq!(load(2, 1).one(conn).await.unwrap().packing, Packing::Loose);
+    assert_eq!(load(1, 2).one(conn).await.unwrap().packing, Packing::Boxed { box_size: 24 });
 }
 
 fn allocation(order_id: i64, line_no: i32, seq: i32, warehouse: &str) -> Allocation {
@@ -257,7 +381,7 @@ where
 /// The checks of a registry pass on the generated queries, and an override of a collection
 /// takes the keys of its parents as rows.
 macro_rules! registry {
-    ($conn:expr, $keys:expr) => {{
+    ($db:ty, $conn:expr, $keys:expr) => {{
         let builder = Mabat::builder().register::<Order>().register::<Shipment>().register::<ShipmentJoined>();
         let mabat = builder.build($conn).await.unwrap();
         assert!(mabat.report().is_ok(), "{}", mabat.report());
@@ -277,10 +401,65 @@ macro_rules! registry {
         let warehouses: Vec<Vec<&str>> =
             stock.iter().map(|s| s.warehouses.iter().map(|w| w.warehouse.as_str()).collect()).collect();
         assert_eq!(warehouses, [vec!["NORTH", "SOUTH"], vec!["EAST"]]);
+        // Shadow mode compares the rows of an override with those of the generated query, by the
+        // composite keys of the rows and of their parents
+        let shadowed = |sql: &str| sql.replace("'''\n", "'''\nshadow = true\n");
+        let same = shadowed(&tuned.replace("upper(a.warehouse)", "a.warehouse"));
+        let mabat = Mabat::builder().register::<Stock>().overrides("Stock", &same).build($conn).await.unwrap();
+        assert_eq!(mabat.load::<Stock>().all($conn).await.unwrap().len(), 3);
+        let stats = mabat.shadow_stats();
+        assert_eq!((stats[0].query.as_str(), stats[0].runs, stats[0].mismatches), ("warehouses", 1, 0));
+        let different = shadowed(&tuned);
+        let mabat = Mabat::builder().register::<Stock>().overrides("Stock", &different).build($conn).await.unwrap();
+        mabat.load::<Stock>().all($conn).await.unwrap();
+        assert_eq!(mabat.shadow_stats()[0].mismatches, 1);
+
+        // Against a snapshot of the schema: the composite keys are the primary keys of their
+        // tables and their links hold the same kinds of key; a key of some of the columns of
+        // a primary key is reported
+        let snapshot = mabat::schema::snapshot($conn).await.unwrap();
+        let line = snapshot.table("order_line").unwrap();
+        assert_eq!(line.primary_key, ["order_id", "line_no"]);
+        let builder = Mabat::<$db>::builder().register::<Order>().register::<Shipment>().register::<ShipmentJoined>();
+        let manifest = builder.register::<Stock>().register::<PackedLine>().register::<LineById>().manifest().unwrap();
+        let report = manifest.check_snapshot(&snapshot, "schema.json", &[]).unwrap();
+        assert!(report.diagnostics().is_empty(), "{report}");
+        let manifest = Mabat::<$db>::builder().register::<LineByOrder>().manifest().unwrap();
+        let report = manifest.check_snapshot(&snapshot, "schema.json", &[]).unwrap();
+        let found: Vec<(&str, &str)> = report.diagnostics().iter().map(|d| (d.code, d.summary.as_str())).collect();
+        let expected = "LineByOrder.$root: the key of LineByOrder, `order_line.order_id`, is not the primary key of \
+                        `order_line`";
+        assert_eq!(found, [("M0206", expected)]);
+        // A link by columns of another kind than the key's is found, column by column
+        let mut changed = snapshot.clone();
+        let allocation = changed.tables.iter_mut().find(|t| t.name == "allocation").unwrap();
+        let column = allocation.columns.iter_mut().find(|c| c.name == "line_no").unwrap();
+        column.r#type = "TEXT".into();
+        column.declared = "text".into();
+        let manifest = Mabat::<$db>::builder().register::<Stock>().manifest().unwrap();
+        let report = manifest.check_snapshot(&changed, "schema.json", &[]).unwrap();
+        assert!(report.errors().any(|d| d.code == "M0205" && d.summary.contains("allocation.line_no")), "{report}");
+
         // An override that takes one array where the key has two columns is refused
         let wrong = tuned.replace($keys, "a.order_id IN (SELECT 1)");
         let report = Mabat::builder().register::<Stock>().overrides("Stock", &wrong).check($conn).await.unwrap();
         assert!(!report.is_ok(), "{report}");
+    }};
+}
+
+/// The queries of a level run at the same time on connections of a pool, and load the same.
+macro_rules! pooled {
+    ($conn:expr, $($pooled:expr),+) => {{
+        let orders = mabat::load_generated::<Order>().order_by("id").all($conn).await.unwrap();
+        let shipments = mabat::load_generated::<ShipmentJoined>().order_by("id").all($conn).await.unwrap();
+        $(
+            let mut pooled = $pooled;
+            assert_eq!(mabat::load_generated::<Order>().order_by("id").all(&mut pooled).await.unwrap(), orders);
+            let load = mabat::load_generated::<ShipmentJoined>().order_by("id");
+            assert_eq!(load.all(&mut pooled).await.unwrap(), shipments);
+            let load = mabat::load_generated::<Line>().by_keys([(1, 1), (2, 1)]);
+            assert_eq!(load.count(&mut pooled).await.unwrap(), 2);
+        )+
     }};
 }
 
@@ -290,8 +469,20 @@ const ROWS: &str = "(a.order_id, a.line_no) IN (:keys)";
 async fn sqlite() {
     let mut conn = sqlx::SqliteConnection::connect("sqlite::memory:").await.unwrap();
     conn.execute(SCHEMA).await.unwrap();
-    registry!(&mut conn, ROWS);
+    registry!(sqlx::Sqlite, &mut conn, ROWS);
+    streams_and_graphs(&mut conn).await;
     scenario(&mut conn).await;
+    variants(&mut conn).await;
+
+    // A pool needs a file: in-memory databases are one per connection
+    let file = mabat_e2e::TempFile(std::env::temp_dir().join(format!("mabat-composite-{}.db", std::process::id())));
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(&file.0).create_if_missing(true);
+    let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(3).connect_with(options).await.unwrap();
+    pool.execute(SCHEMA).await.unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    pooled!(&mut *conn, Pooled::read_committed(&pool, 3));
+    drop(conn);
+    pool.close().await;
 }
 
 #[tokio::test]
@@ -308,8 +499,23 @@ async fn postgres() {
     conn.execute(AssertSqlSafe(setup)).await.unwrap();
     conn.execute(SCHEMA).await.unwrap();
     // An array for each column of the key, unnested into rows
-    registry!(&mut conn, "(a.order_id, a.line_no) IN (SELECT * FROM unnest($1::int8[], $2::int4[]))");
+    registry!(sqlx::Postgres, &mut conn, "(a.order_id, a.line_no) IN (SELECT * FROM unnest($1::int8[], $2::int4[]))");
+    streams_and_graphs(&mut conn).await;
+    // In one shared snapshot, or each query seeing what is committed
+    let search_path = format!("SET search_path TO \"{schema}\"");
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(3)
+        .after_connect(move |conn, _| {
+            let search_path = search_path.clone();
+            Box::pin(async move { conn.execute(AssertSqlSafe(search_path)).await.map(drop) })
+        })
+        .connect(&url)
+        .await
+        .unwrap();
+    pooled!(&mut conn, Pooled::snapshot(&pool, 3), Pooled::read_committed(&pool, 3));
+    pool.close().await;
     scenario(&mut conn).await;
+    variants(&mut conn).await;
     conn.execute(AssertSqlSafe(format!("DROP SCHEMA \"{schema}\" CASCADE"))).await.unwrap();
 }
 
@@ -324,8 +530,15 @@ async fn mysql() {
     let setup = format!("DROP DATABASE IF EXISTS `{database}`; CREATE DATABASE `{database}`; USE `{database}`");
     conn.execute(AssertSqlSafe(setup)).await.unwrap();
     conn.execute(SCHEMA).await.unwrap();
-    registry!(&mut conn, ROWS);
+    registry!(sqlx::MySql, &mut conn, ROWS);
+    streams_and_graphs(&mut conn).await;
+    let options: sqlx::mysql::MySqlConnectOptions = url.parse().unwrap();
+    let pool = sqlx::mysql::MySqlPoolOptions::new().max_connections(3).connect_with(options.database(&database));
+    let pool = pool.await.unwrap();
+    pooled!(&mut conn, Pooled::read_committed(&pool, 3));
+    pool.close().await;
     scenario(&mut conn).await;
+    variants(&mut conn).await;
     conn.execute(AssertSqlSafe(format!("DROP DATABASE `{database}`"))).await.unwrap();
 }
 

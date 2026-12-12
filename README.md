@@ -25,7 +25,7 @@ use mabat::View;
 use uuid::Uuid;
 
 #[derive(View)]
-#[view(table = "task")]
+#[view(table = "task", filterable(status: String))]   // lists filter by `status`, which no field holds
 struct TaskView {
     id: Uuid,
     name: String,
@@ -67,26 +67,46 @@ struct NoteView {
     body: String,
 }
 
-// One aggregate, on a pooled connection or inside a transaction
+// One aggregate, on a pooled connection or inside a transaction. The key is a `Uuid`, the type
+// of the key field: another type does not compile
 let task = mabat::load_generated::<TaskView>().by_key(id).one(&mut *conn).await?;
 
-// Many, filtered, ordered and paged
-use mabat::filter::col;
+// Many, filtered, ordered and paged. The columns are the view's own, typed by its fields: a
+// misspelled column, or a value of the wrong type, does not compile
 let page = mabat::load_generated::<TaskView>()
-    .filter(col("status").eq("open") & col("assignee_id").is_in([1_i64, 2, 3]))
+    .filter_by(|task| task.status.eq("open") & task.assignee_id.is_in([1_i64, 2, 3]) & task.name.ilike("%release%"))
     .order_by("name")
     .limit(20)
     .offset(40)
     .all(&mut *conn)
     .await?;
-let total = mabat::load_generated::<TaskView>().filter(col("status").eq("open")).count(&mut *conn).await?;
+let total = mabat::load_generated::<TaskView>().filter_by(|task| task.status.eq("open")).count(&mut *conn).await?;
 
 // The queries Mabat runs
 println!("{}", mabat::plan::<TaskView>()?.explain());
 ```
 
-A reference to a plain row can ride in its view's own query instead of a query of its own,
+A reference can ride in its view's own query instead of a query of its own,
 `#[view(to_one(fk = "assignee_id", join))]`, and a table in another schema is `table = "sales.task"`.
+`mabat::filter::col("name")` builds the same conditions for a column named when the program runs.
+
+A table whose key has several columns names them, and what references it names as many:
+
+```rust
+#[derive(View)]
+#[view(table = "order_line", key = "order_id, line_no")]
+struct OrderLine {
+    order_id: i64,
+    line_no: i32,
+    product: String,
+    #[view(child(fk = "order_id, line_no", order_by = "seq"))]
+    allocations: Vec<Allocation>,
+}
+
+// The key is a tuple of the types of the key fields; keys are matched as rows
+let line = mabat::load_generated::<OrderLine>().by_key((7, 2)).one(&mut *conn).await?;
+let lines = mabat::load_generated::<OrderLine>().by_keys([(7, 1), (9, 2)]).all(&mut *conn).await?;
+```
 
 ## A complete example
 
@@ -531,7 +551,7 @@ error[M0102]: override for TaskView.children.notes does not match the view
 - `mabat.reload(&mut conn)` reads the files again and, if they changed and pass the checks, puts them in use
   atomically. An invalid change never replaces a working query.
 - **An override never breaks a filter.** A registry's loads filter and order only by columns every override
-  selects: the columns of the view's fields, and those it declares with `#[view(filterable = "status")]`, which an
+  selects: the columns of the view's fields, and those it declares with `#[view(filterable(status: String))]`, which an
   override selects as `$filter.status`. Another column is refused before any override exists
   (`Error::ColumnNotSelected`), not on the day one is added.
 - Load through the registry (`mabat.load`) wherever there is one: the free function `mabat::load_generated` runs the
@@ -679,6 +699,9 @@ code, point it to one of these and ask it to cite the MPA rules it follows.
 | Checking views against a schema snapshot, from the CLI or a build script | Done |
 | Streaming loads a batch at a time (`stream`, `json_stream`) | Done |
 | Filterable columns, to-one references joined in their view's query, tables qualified by a schema | Done (0.2) |
+| Keys and filter columns checked against the view's fields when the program is compiled | Done |
+| Joined references that load their own collections and references | Done |
+| Composite keys, as tuples or a struct of the key | Done |
 
 ## Performance
 

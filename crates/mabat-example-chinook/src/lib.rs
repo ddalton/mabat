@@ -17,7 +17,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
 use chrono::NaiveDateTime;
-use mabat::filter::{Condition, col};
+use mabat::filter::Condition;
 use mabat::{Mabat, Selection, View};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -165,10 +165,10 @@ pub struct ManagerChain {
 /// An employee and everyone who reports to them, at any depth, in one query.
 ///
 /// The chart is loaded from the top, the employee whose `reports_to` is NULL: no field holds
-/// that column, so the view declares it `filterable`, and an override of the root query has to
-/// select it as `$filter.reports_to`.
+/// that column, so the view declares it `filterable`, with its type, and an override of the
+/// root query has to select it as `$filter.reports_to`.
 #[derive(View, Serialize, Debug, Clone)]
-#[view(table = "employee", key = "employee_id", filterable = "reports_to")]
+#[view(table = "employee", key = "employee_id", filterable(reports_to: i32))]
 pub struct OrgChart {
     pub employee_id: i32,
     pub first_name: String,
@@ -336,12 +336,14 @@ fn page_size() -> u64 {
 /// `GET /tracks?genre_id=1&composer=page&limit=20&offset=0`: a filtered page, as JSON straight
 /// from the rows.
 async fn tracks(State(app): State<Arc<App>>, Query(query): Query<TrackQuery>) -> Result<Json> {
+    // The columns of the view, typed by its fields: `genre_id` is the foreign key of `genre`
+    let track = Track::columns();
     let mut conditions: Vec<Condition> = Vec::new();
     if let Some(genre) = query.genre_id {
-        conditions.push(col("genre_id").eq(genre));
+        conditions.push(track.genre_id.eq(genre));
     }
     if let Some(composer) = query.composer {
-        conditions.push(col("composer").ilike(format!("%{composer}%")));
+        conditions.push(track.composer.ilike(format!("%{composer}%")));
     }
     let mut load = app.mabat.load::<Track>().order_by("track_id").limit(query.limit.min(500)).offset(query.offset);
     if let Some(filter) = conditions.into_iter().reduce(|a, b| a & b) {
@@ -415,7 +417,7 @@ async fn managers(State(app): State<Arc<App>>, UrlPath(id): UrlPath<i32>) -> Res
 /// `GET /employees/chart`: the organization chart from the top.
 async fn chart(State(app): State<Arc<App>>) -> Result<Json> {
     let mut conn = app.pool.acquire().await?;
-    to_json(app.mabat.load::<OrgChart>().filter(col("reports_to").is_null()).one(&mut conn).await?)
+    to_json(app.mabat.load::<OrgChart>().filter_by(|employee| employee.reports_to.is_null()).one(&mut conn).await?)
 }
 
 async fn playlist(State(app): State<Arc<App>>, UrlPath(id): UrlPath<i32>) -> Result<Json> {
@@ -499,7 +501,8 @@ fn top() -> u64 {
 /// invoices of the period.
 async fn top_customers(State(app): State<Arc<App>>, Query(period): Query<Period>) -> Result<Json> {
     let (from, to) = (period.from.and_time(chrono::NaiveTime::MIN), period.to.and_time(chrono::NaiveTime::MIN));
-    let in_period = col("invoice_date").ge(from) & col("invoice_date").lt(to);
+    let invoice = InvoiceTotal::columns();
+    let in_period = invoice.invoice_date.ge(from) & invoice.invoice_date.lt(to);
     let mut conn = app.pool.acquire().await?;
     let report = app
         .mabat
