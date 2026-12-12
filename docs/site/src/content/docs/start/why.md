@@ -25,6 +25,8 @@ Mabat is not an ORM in the Hibernate sense, and not a query builder. It sits bet
   make sure a change matches the code.
 - Domains with sum types and trees, which relational ORMs flatten.
 
+[Use cases](../use-cases/) shows each of these with the code you write and what Mabat runs.
+
 ## When not to
 
 - Ad-hoc analytical queries: write them with SQLx directly; Mabat composes with it on the same connection.

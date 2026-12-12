@@ -34,6 +34,7 @@ export default defineConfig({
             { label: 'Introduction', slug: 'index' },
             { label: 'Getting started', slug: 'start/getting-started' },
             { label: 'Why Mabat', slug: 'start/why' },
+            { label: 'Use cases', slug: 'start/use-cases' },
             { label: 'Alongside Diesel or SeaORM', slug: 'start/with-an-orm' },
           ],
         },
