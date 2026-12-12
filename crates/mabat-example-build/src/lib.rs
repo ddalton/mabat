@@ -12,7 +12,7 @@ use mabat::{Mabat, View};
 /// Lists filter by `archived`, which no field holds: it is declared `filterable`, so the build
 /// checks that the column exists, and an override of the root query has to select it.
 #[derive(View, Debug, Clone, PartialEq)]
-#[view(table = "project", filterable = "archived")]
+#[view(table = "project", filterable(archived: bool))]
 pub struct ProjectView {
     #[view(generated)]
     pub id: Option<i64>,

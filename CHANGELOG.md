@@ -47,6 +47,7 @@ All notable changes to Mabat are listed here. The format follows
   the traits remain, as bounds for code generic over views.
 - **The manifest is format 4**: a query below a joined reference records the reference it is linked by. Write
   the manifest again; manifests of earlier formats are still read.
+- **Breaking: `mabat::load` is removed.** It was the deprecated former name of `mabat::load_generated`.
 - **Breaking, for code that renders SQL from a plan:** `RootOptions::first_param` and `first_filter_param` take
   the number of key columns, and `mabat_core::sql::expand_keys` and `expand_params` take it after the number of
   keys. `ViewShape::key_column`, `Child::fk`, `Through::fk` and `target`, and the `fk` of a reference may hold

@@ -459,14 +459,3 @@ async fn joined_views_load_what_they_contain_and_typed_columns_filter() {
 struct IssueLabel {
     title: String,
 }
-
-/// `mabat::load`, the former name of `load_generated`, still loads.
-#[tokio::test]
-#[allow(deprecated)]
-async fn the_former_name_of_load_generated_still_loads() {
-    let mut conn = setup().await;
-    let renamed = mabat::load_generated::<IssueLabel>().order_by("id").all(&mut conn).await.unwrap();
-    let former = mabat::load::<IssueLabel>().order_by("id").all(&mut conn).await.unwrap();
-    assert_eq!(former, renamed);
-    assert_eq!(former.len(), 4);
-}
