@@ -46,3 +46,21 @@ pub const FILTER_ALIAS_PREFIX: &str = "$filter.";
 
 /// Prefix of the alias of a to-one foreign key column, followed by the field name.
 pub const REF_ALIAS_PREFIX: &str = "$ref.";
+
+/// The columns of a key or of a foreign key: one name, or the names of the columns of a
+/// composite key separated by commas, `"order_id, line_no"`, in the order of the key.
+pub fn columns(list: &str) -> impl DoubleEndedIterator<Item = &str> + Clone {
+    list.split(',').map(str::trim)
+}
+
+/// The number of [`columns`] of a key or of a foreign key.
+pub fn column_count(list: &str) -> usize {
+    columns(list).count()
+}
+
+/// The aliases of the columns of a key selected under the system alias `alias` (`$key`,
+/// `$parent`, `$ref.<field>`): the alias itself for one column, and `$parent.0`, `$parent.1`,
+/// … for the columns of a composite key.
+pub fn part_aliases(alias: &str, parts: usize) -> Vec<String> {
+    if parts <= 1 { vec![alias.to_string()] } else { (0..parts).map(|i| format!("{alias}.{i}")).collect() }
+}

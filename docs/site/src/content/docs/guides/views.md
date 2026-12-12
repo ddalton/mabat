@@ -41,7 +41,7 @@ struct Address {
 | Attribute | Meaning | Rule |
 | --- | --- | --- |
 | `table = "t"` | The table the view is loaded from | [MPA-VIEW-1](../../spec/mpa/#mpa-view-1) |
-| `key = "c"` | The key column, `id` by default | [MPA-VIEW-2](../../spec/mpa/#mpa-view-2) |
+| `key = "c"`, `key = "a, b"` | The key column, `id` by default, or the columns of a [composite key](#composite-keys) | [MPA-VIEW-2](../../spec/mpa/#mpa-view-2) |
 | `filterable = "a, b"`, `filterable(a: T)` | Columns loads filter and order by, without a field for them | [MPA-VIEW-14](../../spec/mpa/#mpa-view-14) |
 | `embedded` | A struct stored in the columns of the view that contains it | [MPA-VIEW-3](../../spec/mpa/#mpa-view-3) |
 | `databases = "postgres, mysql"` | Limit the databases the view is generated for | [MPA-DB-2](../../spec/mpa/#mpa-db-2) |
@@ -117,6 +117,64 @@ A field typed by a parameter is a column or another embedded struct, and its typ
 Invalid combinations are compile errors that name the attribute: a `child` without `fk`, `index` on a map,
 `version` on a collection ([MPA-VIEW-11](../../spec/mpa/#mpa-view-11)). The complete list is on the
 [attributes reference](../../reference/attributes/).
+
+## Composite keys
+
+A table whose key has several columns names them in order, and whatever references it names as many columns
+([MPA-VIEW-16](../../spec/mpa/#mpa-view-16)):
+
+```rust
+#[derive(View)]
+#[view(table = "order_line", key = "order_id, line_no")]
+struct OrderLine {
+    order_id: i64,
+    line_no: i32,
+    product: String,
+    #[view(child(fk = "order_id, line_no", order_by = "seq"))]
+    allocations: Vec<Allocation>,
+}
+
+#[derive(View)]
+#[view(table = "shipment")]
+struct Shipment {
+    id: i64,
+    #[view(to_one(fk = "order_id, line_no"))]
+    line: Option<OrderLine>,
+}
+
+let line = mabat.load::<OrderLine>().by_key((7, 2)).one(&mut conn).await?;
+let lines = mabat.load::<OrderLine>().by_keys([(7, 1), (7, 2), (9, 1)]).all(&mut conn).await?;
+```
+
+- **The key is a tuple** of the types of the key fields, here `(i64, i32)`, so `by_key` is checked as a key of
+  one column is. Keys are matched as rows: `(7, 1)` and `(9, 2)` never select `(7, 2)`.
+- **Or a struct of its own.** Embed a struct that holds the key's columns and mark the field `key`; `by_key`
+  then takes the struct. It converts into `mabat::Key` with one line, which also fixes the order of its parts:
+
+  ```rust
+  #[derive(View, Clone)]
+  #[view(embedded)]
+  struct OrderLineId { order_id: i64, line_no: i32 }
+
+  impl From<OrderLineId> for mabat::Key {
+      fn from(id: OrderLineId) -> Self { (id.order_id, id.line_no).into() }
+  }
+
+  #[derive(View)]
+  #[view(table = "order_line", key = "order_id, line_no")]
+  struct OrderLine {
+      #[view(embed, key)]
+      id: OrderLineId,
+      product: String,
+  }
+  ```
+- **Foreign keys** list one column for each column of the key they reference, in the key's order. A count that
+  differs fails when the view is planned. A collection can still link by one column to a parent with a key of
+  one column while its own key is composite: an order's lines by `order_id`.
+- **Saving** works by all the columns of the key. An element whose own key contains its parent's, such as an
+  allocation keyed by `(order_id, line_no, seq)`, has fields for those columns: give them the parent's values.
+- **Not supported:** a composite key the database generates, `recursive = "cte"` (use `depth = n`), and saving
+  such entities in a graph. `save_all` saves them one by one ([MPA-NOT-11](../../spec/mpa/#mpa-not-11)).
 
 ## How fields are read
 

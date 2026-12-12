@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| Status | As built: this document describes Mabat as it is. Section 15 is designed and not built; section 18 lists what the original design proposed and was built differently |
+| Status | As built: this document describes Mabat as it is. Section 18 lists what the original design proposed and was built differently |
 | Author | Dilip Dalton |
 | Created | 2026-10-07 |
 | Lineage | Rust successor to the ideas in [XOR](https://github.com/ddalton/xor) (Java) |
@@ -25,7 +25,7 @@
 12. [Errors](#12-errors)
 13. [GraphQL and dynamic shapes](#13-graphql-and-dynamic-shapes)
 14. [Writes](#14-writes)
-15. [Composite keys (designed, not built)](#15-composite-keys-designed-not-built)
+15. [Composite keys](#15-composite-keys)
 16. [Crate layout](#16-crate-layout)
 17. [Testing and benchmarks](#17-testing-and-benchmarks)
 18. [History](#18-history)
@@ -265,13 +265,13 @@ the subquery wrapping of filters, order and paging applies, and children load by
 | Attribute | On | Meaning |
 | --- | --- | --- |
 | `table = "..."` | struct | Root table of the view; `schema.table` is quoted part by part |
-| `key = "id"` | struct | Primary key column, one; defaults to `id`. Composite keys are designed but not built (section 15) |
+| `key = "id"`, `key = "a, b"` | struct | Primary key column; defaults to `id`. Several columns are a composite key (section 15) |
 | `filterable = "a, b"`, `filterable(a: T)` | struct | Columns loads filter and order by without a field for them (section 9.2) |
 | `databases = "postgres, mysql"` | struct, enum | The databases the code is generated for |
 | `column = "..."` | field | Column name when it differs from the field name |
 | `child(fk, through, target, index, key, order_by, depth, recursive)` | `Vec`/map field | To-many relationship loaded by a child query |
 | `to_one(fk, join, depth, recursive)` | field | To-one relationship: a query of its own, or with `join` a `LEFT JOIN` in the query of its view (section 8.1) |
-| `embed`, `embed(prefix = "...")` | field | An embedded struct or enum, stored in the columns of this view |
+| `embed`, `embed(prefix = "...")` | field | An embedded struct or enum, stored in the columns of this view; with `key`, the struct of a composite key |
 | `tag = "..."`, `strategy = "..."`, `lenient` | enum | Sum type mapping (section 6) |
 | `json` | field | Decode and write the column with `serde` |
 | `computed` | field | A value only SQL of the load or an override selects |
@@ -899,14 +899,9 @@ aggregate, not per row.
   see the whole graph, then writes only the changed entities. `get_mut` counts as a change whether or not the
   entity changed, as comparing would need a copy of each entity.
 
-## 15. Composite keys (designed, not built)
+## 15. Composite keys
 
-A view has one key column, and a foreign key is one column (MPA-NOT-11). Tables whose primary key has several
-columns, such as `order_line (order_id, line_no)`, are read today through a database view that gives each row
-one key. This section is the design for supporting them directly. `Key` is `#[non_exhaustive]` so that it can be
-built without a breaking change to code that matches keys.
-
-**Declaring.**
+A table whose key has several columns, such as `order_line (order_id, line_no)`, is a view like any other.
 
 ```rust
 #[derive(View)]
@@ -918,59 +913,67 @@ struct OrderLine {
     #[view(child(fk = "order_id, line_no"))]      // the child's columns, in the order of the key's
     allocations: Vec<Allocation>,
 }
+
+let line = mabat.load::<OrderLine>().by_key((7, 2)).one(&mut conn).await?;
 ```
 
-- `key` names the columns in order. `View::Key` is the tuple of the key fields' types, `(i64, i32)`, so
-  `by_key((7, 2))` is typed as a single key is today.
-- `child(fk = "a, b")` and `to_one(fk = "a, b")` name one column per key column of the view they link to, in
-  the order of its key. A count that differs is a compile error where both views are visible to the macro, and
-  a plan error otherwise.
-- `through` link tables take `fk` and `target` lists the same way.
+**The key is an algebraic type at both ends.**
 
-**In the core.**
+- **As a value** it is one more variant of the `Key` sum type: `Key::Composite`, holding the values of its
+  columns. Everything that already worked on a `Key` works unchanged: grouping child rows by their parent, the
+  identity map of shared values and graphs, and `$id` in graph JSON (`OrderLine:7/2`).
+- **As a declaration** it is a product type. `View::Key` is the tuple of the types of the key fields,
+  `(i64, i32)`, so `by_key((7, 2))` is typed as a key of one column is. A view can instead embed a struct of the
+  key, `#[view(embed, key)] id: OrderLineId`, and `by_key` takes the struct. The struct converts into `Key` by
+  an `impl From`, written by hand so that the order of its parts is stated, not inferred from field order.
 
-- `ViewShape::key_columns: &[&str]`, with `key_column` kept as the first for the single-column case. `Child::fk`
-  and the `fk` of `ToOne` become lists.
-- `Key::Composite(Box<[Key]>)`. The loader groups rows by `Key`, so grouping, the identity map of shared values
-  and graphs, and `$id` in graph JSON (`OrderLine:7/2`) work on a composite key as they do on one value.
-- **Aliases.** The parts of a key no field holds are `$key.0`, `$key.1`; of a parent key, `$parent.0`,
-  `$parent.1`; of a reference, `$ref.<field>.0`, `$ref.<field>.1`. A single-column key keeps today's aliases,
-  so existing override files are unchanged.
+**Shapes hold a list of columns as one string.** `ViewShape::key_column`, the `fk` of a collection or a
+reference, and the `fk` and `target` of a link table hold one column name, or several separated by commas, as
+the attributes are written; `mabat_core::columns` splits them. A list type would have been cleaner in the core,
+but every shape is a `static` the derive generates, and the string keeps single-column views, their shapes and
+their manifests exactly as they were. A foreign key names one column for each column of the key it references;
+the planner refuses a count that differs (`PlanError::KeyColumns`).
 
-**Batching by keys** is where the design has to choose, since `fk = ANY($1)` takes one array.
+**Aliases.** The columns of a composite key are selected one by one: under the aliases of their fields when each
+has one (`order_id`, `line_no`, or `id.order_id` for a struct of the key), else as `$key.0`, `$key.1`. A parent
+key is `$parent.0`, `$parent.1`, and a reference `$ref.<field>.0`, `$ref.<field>.1`. A key of one column keeps
+its aliases, so existing override files are unchanged. In the loader, a key column of a node is a list of
+positions, read into one `Key`.
+
+**Batching by keys** is where the design had to choose, since `fk = ANY($1)` takes one array.
 
 | Database | SQL | Why |
 | --- | --- | --- |
-| PostgreSQL | `WHERE (a, b) IN (SELECT * FROM unnest($1::int8[], $2::int4[]))` | One array per key column: the statement is the same for any number of keys, as today, and each array is a type SQLx already binds |
-| MySQL, SQLite | `WHERE (a, b) IN ((?, ?), (?, ?), …)` | Row values, padded to a power of two as key lists are today. SQLite has row values since 3.15 |
+| PostgreSQL | `a = ANY($1) AND b = ANY($2) AND (a, b) IN (SELECT * FROM unnest($1, $2))` | One array per key column: the statement is the same for any number of keys, and each array is a type SQLx already binds. The two `ANY` conditions are implied by the third, and are there for two reasons: they give the parameters their types when the checks prepare the statement without values, and they let an index on the leading columns be used |
+| MySQL | `(a, b) IN ((?, ?), (?, ?), …)` | Row values, padded to a power of two and split as key lists are |
+| SQLite | `(a, b) IN (VALUES (?, ?), (?, ?), …)` | SQLite compares a row value with a `VALUES` list, not with a list of rows |
 
 An array of a composite type on PostgreSQL was rejected: it needs a type declared in the database per key
-shape. A join against `VALUES` was rejected for MySQL, whose planner handles row-value `IN` lists with an index
-range scan since 5.7 and `VALUES` tables less well.
+shape. Comparing each column with its own array alone would select the combinations of the parts: `(1, 2)` and
+`(2, 1)` would also select `(1, 1)` and `(2, 2)`.
 
-- `KeyList` becomes a list per key column, and `Error::MixedKeys` is found per column.
-- An override takes one array per key column, `$1`, `$2`, …, or `:keys`, which expands to the form of its
-  database. The checks compare each parameter with the class of its key column.
+- A `KeyList` of composite keys is a list per key column: an array each on PostgreSQL, bound row by row
+  elsewhere. Keys of different shapes in one load are `Error::MixedKeys`.
+- Named parameters and filter values are numbered after the arrays, so `RootOptions::first_param` takes the
+  number of key columns.
+- An override takes the keys as rows: `(a, b) IN (:keys)` on MySQL and SQLite, and on PostgreSQL the arrays,
+  with casts, since nothing else in its SQL may type them. The checks require a parameter per key column.
 
-**Writes.** Upserts conflict on all key columns (`ON CONFLICT (a, b)`), deletes and `save_changes` updates match
-on all of them, and an owned collection writes every column of its foreign key. `generated` stays a
-single-column feature: a composite key is assigned by the application.
+**Writes.** Upserts conflict on all key columns (`ON CONFLICT (a, b)`), updates and deletes match all of them,
+and a reference writes each column of its foreign key, or NULL to each. The key of an element often contains its
+parent's, as `(order_id, line_no, seq)` contains `(order_id, line_no)`, so the element has fields for columns
+that the collection also writes. A column the row already writes is not written again: the field's value is
+used, and has to be the parent's.
 
-**Manifest and checks.** Queries record `key_columns` and the columns of each link, in a new manifest format.
-The link checks (`M0104`, `M0205`) run per column. A snapshot check that the key is the primary key (`M0206`)
-compares the whole list.
+**Not built**, each for a reason:
 
-**GraphQL.** A `by_key` field takes one argument per key column, named after the fields.
-
-**Not in the first step.**
-
-- `recursive = "cte"` on a view with a composite key: the path guard is an array of keys, which would become an
-  array of rows. `depth = n` works, as each level is an ordinary query by keys.
-- Partial foreign keys, where a child references only some columns of a composite key.
-
-**Order of work.** The shape, the plan and the SQL renderer, with unit tests and no database; then the loader's
-key columns; then writes; then the manifest and the checks; then GraphQL. Each step leaves single-column views
-on their current code path, so it can be released on its own.
+| | Why |
+| --- | --- |
+| A composite key the database generates | Sequences and identity columns generate one value; the application assigns the rest |
+| `recursive = "cte"` | The cycle guard of the recursive query is an array of the keys on the path, which would be an array of rows, different on each database. `depth = n` works: each level is an ordinary query by keys |
+| `save_graph` of entities with composite keys | The graph writer resolves each reference to one key value and one column; it refuses such an entity with an error |
+| Batched `save_all` | The table-of-values `UPDATE` joins on one key column. Values with composite keys are saved one by one, in the same transaction |
+| A foreign key of only some of the key's columns | It would not identify a row |
 
 ## 16. Crate layout
 

@@ -19,8 +19,8 @@ release**. Everything else stays where it is.
 | A slow query fixed by changing Rust code and shipping a release | An [override file](../../guides/overrides/): the DBA replaces the query, the checks compare it with the view at startup, shadow mode proves it returns the same rows |
 | Saving a parent with its children: delete, insert and update statements ordered by hand | `mabat::save`, or `save_changes` for only what changed, in one transaction |
 
-What Mabat does not do, and the ORM keeps doing: migrations, set-based `UPDATE … WHERE`, ad-hoc and analytical
-queries, and tables with composite keys ([MPA-NOT-11](../../spec/mpa/#mpa-not-11)).
+What Mabat does not do, and the ORM keeps doing: migrations, set-based `UPDATE … WHERE`, and ad-hoc and
+analytical queries.
 
 SeaORM 2's entity loader already batches nested relations, so the first row of the table matters less there.
 The other rows are what Mabat adds to a SeaORM application: views of some of the columns, enums with data,

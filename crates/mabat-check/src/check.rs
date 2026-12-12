@@ -64,9 +64,11 @@ impl SchemaCheck<'_> {
             _ => None,
         };
 
-        let key = self.column(table, &query.key_column, report);
-        if let Some(key) = key {
-            self.check_key(table, key, report);
+        // The columns of the key: one, or those of a composite key
+        let key: Vec<Option<&Column>> =
+            columns(&query.key_column).map(|column| self.column(table, column, report)).collect();
+        if let Some(key) = key.iter().copied().collect::<Option<Vec<&Column>>>() {
+            self.check_key(table, &key, report);
         }
         for column in &query.columns {
             if column.column.is_empty() || column.role == Role::Key {
@@ -83,7 +85,7 @@ impl SchemaCheck<'_> {
                 self.check_column(in_table, column, found, report);
             }
         }
-        self.check_link(table, through, key, report);
+        self.check_link(table, through, &key, report);
     }
 
     /// The table the query reads, or M0201.
@@ -144,9 +146,16 @@ impl SchemaCheck<'_> {
 
     /// The key of the query is the primary key of its table (M0206), and generated if the view
     /// says so (M0207).
-    fn check_key(&self, table: &Table, key: &Column, report: &mut Report) {
-        let name = format!("`{}.{}`", table.name, key.name);
-        if !table.view && !table.primary_key.is_empty() && table.primary_key != [key.name.as_str()] {
+    fn check_key(&self, table: &Table, key: &[&Column], report: &mut Report) {
+        let names: Vec<&str> = key.iter().map(|column| column.name.as_str()).collect();
+        let name = match names[..] {
+            [name] => format!("`{}.{name}`", table.name),
+            _ => format!("`{}` ({})", table.name, names.join(", ")),
+        };
+        // The same columns, in any order
+        let primary = |column: &&str| table.primary_key.iter().any(|p| p == column);
+        let same = names.len() == table.primary_key.len() && names.iter().all(primary);
+        if !table.view && !table.primary_key.is_empty() && !same {
             let summary = format!("the key of {}, {name}, is not the primary key of `{}`", self.query.view, table.name);
             let notes = vec![
                 format!("the primary key is ({})", table.primary_key.join(", ")),
@@ -154,7 +163,7 @@ impl SchemaCheck<'_> {
             ];
             self.push(report, Severity::Warning, "M0206", summary, notes);
         }
-        if self.query.generated && !key.generated {
+        if self.query.generated && key.iter().any(|column| !column.generated) {
             let summary =
                 format!("the key of {} is generated, but the database does not generate {name}", self.query.view);
             let notes = vec![
@@ -167,8 +176,9 @@ impl SchemaCheck<'_> {
     }
 
     /// The columns that link the query to its parent hold the same kind of key as the columns
-    /// they match (M0205).
-    fn check_link(&self, table: &Table, through: Option<&Table>, key: Option<&Column>, report: &mut Report) {
+    /// they match (M0205): each column of a foreign key and the column of the key at its
+    /// position.
+    fn check_link(&self, table: &Table, through: Option<&Table>, key: &[Option<&Column>], report: &mut Report) {
         let Some(parent) = self.query.parent.map(|p| &self.view.queries[p]) else { return };
         // The parent rows are those of the parent query's table, or of a reference it joins
         let join = self.query.parent_join.as_ref();
@@ -177,25 +187,48 @@ impl SchemaCheck<'_> {
             None => (parent.table.as_str(), parent.key_column.as_str(), ""),
         };
         let Some(parent_table) = self.snapshot.table(parent_table) else { return };
-        let parent_key = || find(parent_table, parent_key_column);
+        let parent_key: Vec<Option<&Column>> = columns(parent_key_column).map(|c| find(parent_table, c)).collect();
+        fn of<'a>(table: &'a Table, list: &str) -> Vec<Option<&'a Column>> {
+            columns(list).map(|c| find(table, c)).collect()
+        }
+        type Side<'a> = (&'a Table, Option<&'a Column>);
+        fn link<'a>(
+            pairs: &mut Vec<(Side<'a>, Side<'a>)>,
+            from_table: &'a Table,
+            from: Vec<Option<&'a Column>>,
+            to_table: &'a Table,
+            to: &[Option<&'a Column>],
+        ) {
+            for (column, target) in from.into_iter().zip(to.iter().copied()) {
+                pairs.push(((from_table, column), (to_table, target)));
+            }
+        }
         let mut pairs = Vec::new();
+        let pairs_of = &mut pairs;
         match &self.query.link {
             LinkManifest::Root => {}
             LinkManifest::Child { fk, through: None } => {
-                pairs.push(((table, find(table, fk)), (parent_table, parent_key())));
+                link(pairs_of, table, of(table, fk), parent_table, &parent_key)
             }
-            LinkManifest::Child { fk, through: Some(link) } => {
+            LinkManifest::Child { fk, through: Some(target) } => {
                 if let Some(through) = through {
-                    pairs.push(((through, find(through, fk)), (parent_table, parent_key())));
-                    pairs.push(((through, find(through, &link.target)), (table, key)));
+                    link(pairs_of, through, of(through, fk), parent_table, &parent_key);
+                    link(pairs_of, through, of(through, &target.target), table, key);
                 }
             }
             LinkManifest::ToOne { ref_alias } => {
-                let reference = parent.columns.iter().find(|c| c.alias.strip_prefix(prefix) == Some(ref_alias));
-                let column = reference.and_then(|c| find(parent_table, &c.column));
-                pairs.push(((parent_table, column), (table, key)));
+                // The columns of the reference, selected as its alias, or `<alias>.0`, `<alias>.1`
+                let part = |i: usize| if key.len() > 1 { format!("{ref_alias}.{i}") } else { ref_alias.clone() };
+                let references = (0..key.len())
+                    .map(|i| {
+                        let alias = part(i);
+                        let reference = parent.columns.iter().find(|c| c.alias.strip_prefix(prefix) == Some(&alias));
+                        reference.and_then(|c| find(parent_table, &c.column))
+                    })
+                    .collect();
+                link(pairs_of, parent_table, references, table, key);
             }
-            LinkManifest::Variant { .. } => pairs.push(((table, key), (parent_table, parent_key()))),
+            LinkManifest::Variant { .. } => link(pairs_of, table, key.to_vec(), parent_table, &parent_key),
         }
         for ((table, column), (target_table, target)) in pairs {
             let (Some(column), Some(target)) = (column, target) else { continue };
@@ -327,4 +360,10 @@ pub fn unknown_views(manifest: &Manifest, files: impl IntoIterator<Item = Overri
             notes,
         });
     }
+}
+
+/// The columns of a key or of a foreign key: one name, or those of a composite key separated by
+/// commas.
+fn columns(list: &str) -> impl Iterator<Item = &str> {
+    list.split(',').map(str::trim)
 }

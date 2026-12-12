@@ -29,6 +29,7 @@ Mabat's contract is the MPA (Mabat Persistence Architecture) specification: numb
 - **joined-references**: To-one references selected by the query of their view, with a LEFT JOIN, instead of a query of their own; the referenced view loads its own collections and references below. API: `#[view(to_one(fk, join))]`. Rules: MPA-VIEW-15, MPA-PLAN-6
 - **typed-keys-and-filters**: Keys and filter values checked against the types of the view's fields when the program is compiled. API: `Load::by_key`, `Load::filter_by`, `View::columns`, `mabat::filter::Column`. Rules: MPA-LOAD-3, MPA-LOAD-20
 - **filterable-columns**: Columns loads filter and order by without a field for them, which overrides have to select, so that an override never breaks a filter. API: `#[view(filterable)]`, `Error::ColumnNotSelected`. Rules: MPA-VIEW-14, MPA-LOAD-7, MPA-OVR-3
+- **composite-keys**: Views of tables whose key has several columns, with collections, links and references by as many columns, loaded by tuples of keys and saved. API: `#[view(key = "a, b")]`, `child(fk = "a, b")`, `to_one(fk = "a, b")`, `#[view(embed, key)]`, `Key::Composite`. Rules: MPA-VIEW-16, MPA-PLAN-7, MPA-OVR-4, MPA-WRITE-2
 - **qualified-tables**: Tables qualified by their schema. API: `#[view(table = "schema.table")]`. Rules: MPA-VIEW-1
 - **collections**: To-many collections, ordered, placed by index, or as maps. API: `#[view(child(fk, order_by, index, key))]`. Rules: MPA-VIEW-9, MPA-VIEW-10
 - **many-to-many**: Collections through a link table. API: `#[view(child(through, target))]`. Rules: MPA-VIEW-9
@@ -68,7 +69,7 @@ Mabat's contract is the MPA (Mabat Persistence Architecture) specification: numb
 - **MPA-NOT-7** Arguments on map collections in GraphQL, and GraphQL mutations.
 - **MPA-NOT-8** Pipelining queries on one connection.
 - **MPA-NOT-9** Schema generation or migrations: views describe existing tables.
-- **MPA-NOT-11** Composite keys: a view has one key column, and a foreign key is one column. A table whose primary key has several columns is read through a database view, or an override, that gives each row one key.
+- **MPA-NOT-11** With a composite key (MPA-VIEW-16): a key the database generates, `recursive = "cte"`, saving its entities in a graph (`save_graph`), and a foreign key of only some of the key's columns. `save_all` saves values with composite keys one by one, not by table.
 - **MPA-NOT-12** A `join` reference that leads back to itself (MPA-VIEW-15), and filtering or ordering by the columns of a joined reference.
 <!-- end of generated not supported -->
 

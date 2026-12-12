@@ -285,16 +285,28 @@ impl Types {
         name
     }
 
-    /// The type of the key of a view: its key field's, or `ID` when no field holds the key.
-    pub(crate) fn key(&mut self, shape: &'static ViewShape) -> (TypeRef, Option<Scalar>) {
-        let field = shape.fields.iter().find_map(|f| match f.kind {
-            FieldKind::Column { column, ty } if column == shape.key_column && !ty.list => Some(ty),
-            _ => None,
-        });
-        match field {
-            Some(ty) => (self.scalar(ValueType::new(ty.scalar)), Some(ty.scalar)),
-            None => (TypeRef::named_nn(TypeRef::ID), None),
+    /// The arguments of the key of a view, each with its type: `key`, of the type of the key
+    /// field, or `ID` when no field holds the key. A composite key has an argument for each of
+    /// its columns, named after the field that holds the column, or after the column.
+    pub(crate) fn key(&mut self, shape: &'static ViewShape) -> Vec<(String, TypeRef, Option<Scalar>)> {
+        let composite = shape.key_column.contains(',');
+        let mut arguments = Vec::new();
+        for key_column in shape.key_column.split(',').map(str::trim) {
+            let field = shape.fields.iter().find_map(|f| match f.kind {
+                FieldKind::Column { column, ty } if column == key_column && !ty.list => Some((f.name, ty)),
+                _ => None,
+            });
+            let name = match (composite, field) {
+                (false, _) => "key",
+                (true, Some((name, _))) => name,
+                (true, None) => key_column,
+            };
+            arguments.push(match field {
+                Some((_, ty)) => (name.to_string(), self.scalar(ValueType::new(ty.scalar)), Some(ty.scalar)),
+                None => (name.to_string(), TypeRef::named_nn(TypeRef::ID), None),
+            });
         }
+        arguments
     }
 
     pub(crate) fn into_types(self) -> Vec<Type> {

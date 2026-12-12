@@ -74,6 +74,40 @@ impl Dialect {
         }
     }
 
+    /// The row of the columns `exprs` is one of the keys: [`Dialect::keys_condition`] for one
+    /// column. For a composite key, on PostgreSQL an array per column, `$1`, `$2`, …, unnested
+    /// into rows; each column is first compared with its array, which gives the parameters
+    /// their types and lets an index on the first columns be used. On MySQL and SQLite, `count`
+    /// rows of parameters.
+    pub fn key_condition(self, exprs: &[String], count: usize) -> String {
+        if let [expr] = exprs {
+            return self.keys_condition(expr, count);
+        }
+        let row = format!("({})", exprs.join(", "));
+        match self {
+            Dialect::Postgres => {
+                let each: Vec<String> =
+                    exprs.iter().enumerate().map(|(i, expr)| format!("{expr} = ANY(${})", i + 1)).collect();
+                format!("{} AND {row} IN ({})", each.join(" AND "), self.key_rows(exprs.len(), count))
+            }
+            Dialect::MySql | Dialect::Sqlite => format!("{row} IN ({})", self.key_rows(exprs.len(), count)),
+        }
+    }
+
+    /// The keys as rows, for `(a, b) IN (…)`: what [`KEYS_TOKEN`] stands for with a key of
+    /// `parts` columns (more than one).
+    pub fn key_rows(self, parts: usize, count: usize) -> String {
+        let rows = || vec![format!("({})", list(parts)); count.max(1)].join(", ");
+        match self {
+            Dialect::Postgres => {
+                let arrays: Vec<String> = (1..=parts).map(|n| format!("${n}")).collect();
+                format!("SELECT * FROM unnest({})", arrays.join(", "))
+            }
+            Dialect::MySql => rows(),
+            Dialect::Sqlite => format!("VALUES {}", rows()),
+        }
+    }
+
     /// `expr` as text, for tag columns of any type, e.g. a PostgreSQL or MySQL enum.
     fn text(self, expr: &str) -> String {
         match self {
@@ -111,6 +145,24 @@ impl Dialect {
     }
 }
 
+/// One expression, or the row of several: `(a, b)`.
+fn row(exprs: &[String]) -> String {
+    match exprs {
+        [expr] => expr.clone(),
+        _ => format!("({})", exprs.join(", ")),
+    }
+}
+
+/// The columns of a key or a foreign key, as columns of `source`.
+fn key_exprs(source: &str, columns: &str, dialect: Dialect) -> Vec<String> {
+    crate::columns(columns).map(|column| format!("{source}.{}", dialect.quote(column))).collect()
+}
+
+/// Each of `left` equals the one of `right` at its position.
+fn equal(left: &[String], right: &[String]) -> String {
+    left.iter().zip(right).map(|(l, r)| format!("{l} = {r}")).collect::<Vec<_>>().join(" AND ")
+}
+
 /// `count` placeholders for MySQL and SQLite: `?, ?, ?`.
 fn list(count: usize) -> String {
     vec!["?"; count].join(", ")
@@ -131,11 +183,19 @@ pub struct Render {
     /// of the manifest, which an override is scaffolded from and has to select them. The
     /// query that runs leaves them out, as it filters by the columns of its table.
     pub filter_columns: bool,
+    /// The number of columns of the keys, see [`QueryPlan::key_params`]. Rendering a plan
+    /// sets it.
+    pub key_parts: usize,
 }
 
 impl Render {
     pub const fn new(dialect: Dialect) -> Render {
-        Render { dialect, layout: Layout::Line, keys: 1, keys_token: false, filter_columns: false }
+        Render { dialect, layout: Layout::Line, keys: 1, keys_token: false, filter_columns: false, key_parts: 1 }
+    }
+
+    /// For the keys of a query of `plan`.
+    fn of(self, plan: &QueryPlan) -> Render {
+        Render { key_parts: plan.key_params(), ..self }
     }
 
     /// Write the keys as the [`KEYS_TOKEN`] placeholder on MySQL and SQLite.
@@ -148,12 +208,12 @@ impl Render {
         Render { filter_columns: true, ..self }
     }
 
-    /// `expr` is one of the keys, see [`Dialect::keys_condition`].
-    fn keys_condition(&self, expr: &str) -> String {
+    /// The row of `exprs` is one of the keys, see [`Dialect::key_condition`].
+    fn keys_condition(&self, exprs: &[String]) -> String {
         if self.keys_token && !self.dialect.binds_arrays() {
-            format!("{expr} IN ({KEYS_TOKEN})")
+            format!("{} IN ({KEYS_TOKEN})", row(exprs))
         } else {
-            self.dialect.keys_condition(expr, self.keys)
+            self.dialect.key_condition(exprs, self.keys)
         }
     }
 
@@ -213,16 +273,17 @@ impl RootOptions {
         }
     }
 
-    /// The placeholder number of the first named parameter on PostgreSQL: `$2` after the
-    /// keys, else `$1`.
-    pub fn first_param(&self) -> usize {
-        if self.by_keys { 2 } else { 1 }
+    /// The placeholder number of the first named parameter on PostgreSQL: after the keys, an
+    /// array for each of the `key_parts` columns of the key (`$2` after a key of one column),
+    /// else `$1`.
+    pub fn first_param(&self, key_parts: usize) -> usize {
+        if self.by_keys { 1 + key_parts } else { 1 }
     }
 
     /// The placeholder number of the first filter value on PostgreSQL: after the keys and the
     /// named parameters.
-    pub fn first_filter_param(&self) -> usize {
-        self.first_param() + self.params.len()
+    pub fn first_filter_param(&self, key_parts: usize) -> usize {
+        self.first_param(key_parts) + self.params.len()
     }
 
     /// The WHERE clause of the root query, without `WHERE`, or `None` if there are no
@@ -230,7 +291,7 @@ impl RootOptions {
     fn conditions<'a>(
         &'a self,
         render: &Render,
-        key: &str,
+        key: &[String],
         filter_keys: bool,
         column: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Option<String>, &'a str> {
@@ -240,8 +301,8 @@ impl RootOptions {
         }
         if let Some(filter) = &self.filter {
             let mut rendered = String::new();
-            let params =
-                Params { dialect: render.dialect, first: self.first_filter_param(), lists: &self.filter_lists };
+            let first = self.first_filter_param(render.key_parts);
+            let params = Params { dialect: render.dialect, first, lists: &self.filter_lists };
             filter.render(&mut rendered, column, &params)?;
             conditions.push(if conditions.is_empty() { rendered } else { format!("({rendered})") });
         }
@@ -283,10 +344,13 @@ pub fn render(plan: &QueryPlan, root: &RootOptions, render: &Render) -> String {
         Layout::Line => (", ", " "),
         Layout::Multiline => (",\n       ", "\n"),
     };
+    let render = &render.of(plan);
     let dialect = render.dialect;
     let q = |ident: &str| render.quote(ident);
     let table = dialect.quote_table(plan.shape.table);
-    let key = q(plan.shape.key_column);
+    // The columns of the key; a recursive query has a key of one column
+    let keys = key_exprs(TABLE_ALIAS, plan.shape.key_column, dialect);
+    let key = q(crate::columns(plan.shape.key_column).next().unwrap_or_default());
     let mut sql = String::new();
     if let Some(cte) = &plan.cte {
         // All levels of a recursive collection or chain of references: the keys of the rows,
@@ -305,7 +369,7 @@ pub fn render(plan: &QueryPlan, root: &RootOptions, render: &Render) -> String {
                 let n = q("n");
                 let follow = format!("{TABLE_ALIAS}.{}", q(follow));
                 (
-                    render.keys_condition(&row_key),
+                    render.keys_condition(std::slice::from_ref(&row_key)),
                     format!("{row_key} = {TREE_ALIAS}.{n}"),
                     format!(", {follow} AS {n}"),
                     format!(", {follow}"),
@@ -313,7 +377,8 @@ pub fn render(plan: &QueryPlan, root: &RootOptions, render: &Render) -> String {
             }
             (None, Link::Child { fk, .. }) => {
                 let fk = format!("{TABLE_ALIAS}.{}", q(fk));
-                (render.keys_condition(&fk), format!("{fk} = {TREE_ALIAS}.{k}"), String::new(), String::new())
+                let anchor = render.keys_condition(std::slice::from_ref(&fk));
+                (anchor, format!("{fk} = {TREE_ALIAS}.{k}"), String::new(), String::new())
             }
             (None, _) => unreachable!("only collections and references are recursive"),
         };
@@ -330,7 +395,7 @@ pub fn render(plan: &QueryPlan, root: &RootOptions, render: &Render) -> String {
     let child = match &plan.link {
         Link::Child { fk, through } if plan.cte.is_none() => {
             let source = if through.is_some() { LINK_ALIAS } else { TABLE_ALIAS };
-            Some(format!("{source}.{}", q(fk)))
+            Some(key_exprs(source, fk, dialect))
         }
         _ => None,
     };
@@ -345,8 +410,12 @@ pub fn render(plan: &QueryPlan, root: &RootOptions, render: &Render) -> String {
         .map(|o| format!("{TABLE_ALIAS}.{}{}", q(o.column), if o.descending { " DESC" } else { "" }))
         .collect();
     // Child rows are ordered deterministically, ending with the key
-    if !matches!(plan.link, Link::Root) && !order_by.iter().any(|o| o.column == plan.shape.key_column) {
-        terms.push(format!("{TABLE_ALIAS}.{key}"));
+    if !matches!(plan.link, Link::Root) {
+        for (column, expr) in crate::columns(plan.shape.key_column).zip(&keys) {
+            if !order_by.iter().any(|o| o.column == column) {
+                terms.push(expr.clone());
+            }
+        }
     }
     let paged = child.is_some() && root.paged();
 
@@ -373,7 +442,8 @@ pub fn render(plan: &QueryPlan, root: &RootOptions, render: &Render) -> String {
         // The number of each row among the rows of its parent
         let _ = write!(
             sql,
-            "{column_separator}ROW_NUMBER() OVER (PARTITION BY {fk} ORDER BY {}) AS {}",
+            "{column_separator}ROW_NUMBER() OVER (PARTITION BY {} ORDER BY {}) AS {}",
+            fk.join(", "),
             terms.join(", "),
             q(ROW_ALIAS)
         );
@@ -392,9 +462,9 @@ pub fn render(plan: &QueryPlan, root: &RootOptions, render: &Render) -> String {
     if let Link::Child { through: Some(through), .. } = &plan.link {
         let _ = write!(
             sql,
-            " JOIN {} AS {LINK_ALIAS} ON {LINK_ALIAS}.{} = {TABLE_ALIAS}.{key}",
+            " JOIN {} AS {LINK_ALIAS} ON {}",
             dialect.quote_table(through.table),
-            q(through.target)
+            equal(&key_exprs(LINK_ALIAS, through.target, dialect), &keys)
         );
     }
     // The rows of the to-one references the query selects itself; a reference to no row, or
@@ -404,18 +474,16 @@ pub fn render(plan: &QueryPlan, root: &RootOptions, render: &Render) -> String {
         let from = join.from.map_or_else(|| TABLE_ALIAS.to_string(), join_alias);
         let _ = write!(
             sql,
-            "{clause}LEFT JOIN {} AS {alias} ON {alias}.{} = {from}.{}",
+            "{clause}LEFT JOIN {} AS {alias} ON {}",
             dialect.quote_table(join.table),
-            q(join.key_column),
-            q(join.fk)
+            equal(&key_exprs(&alias, join.key_column, dialect), &key_exprs(&from, join.fk, dialect))
         );
     }
 
     let column = |name: &str| Some(format!("{TABLE_ALIAS}.{}", q(name)));
     match &plan.link {
         Link::Root => {
-            let key = format!("{TABLE_ALIAS}.{key}");
-            if let Ok(Some(conditions)) = root.conditions(render, &key, root.by_keys, &column) {
+            if let Ok(Some(conditions)) = root.conditions(render, &keys, root.by_keys, &column) {
                 let _ = write!(sql, "{clause}WHERE {conditions}");
             }
         }
@@ -428,7 +496,7 @@ pub fn render(plan: &QueryPlan, root: &RootOptions, render: &Render) -> String {
             }
         }
         Link::ToOne { .. } | Link::Variant { .. } => {
-            let condition = render.keys_condition(&format!("{TABLE_ALIAS}.{key}"));
+            let condition = render.keys_condition(&keys);
             let _ = write!(sql, "{clause}WHERE {condition}");
         }
     }
@@ -484,8 +552,8 @@ pub const KEYS_TOKEN: &str = ":keys";
 /// Replace [`KEYS_TOKEN`] in override SQL: by `$1` on PostgreSQL, by `count` placeholders on
 /// MySQL and SQLite. Only the token itself is replaced, not `::keys` or `:keys_x`, and
 /// not in string literals or quoted identifiers.
-pub fn expand_keys(sql: &str, dialect: Dialect, count: usize) -> String {
-    let replacement = if dialect.binds_arrays() { dialect.placeholder(1) } else { list(count.max(1)) };
+pub fn expand_keys(sql: &str, dialect: Dialect, count: usize, key_parts: usize) -> String {
+    let replacement = keys_replacement(dialect, count, key_parts);
     let mut out = String::with_capacity(sql.len());
     let mut quote = None;
     let mut rest = sql;
@@ -510,6 +578,16 @@ pub fn expand_keys(sql: &str, dialect: Dialect, count: usize) -> String {
         rest = &rest[c.len_utf8()..];
     }
     out
+}
+
+/// What [`KEYS_TOKEN`] becomes: `$1` or `count` placeholders for a key of one column, and the
+/// keys as rows for a composite key, see [`Dialect::key_rows`].
+fn keys_replacement(dialect: Dialect, count: usize, key_parts: usize) -> String {
+    match (key_parts, dialect.binds_arrays()) {
+        (0 | 1, true) => dialect.placeholder(1),
+        (0 | 1, false) => list(count.max(1)),
+        _ => dialect.key_rows(key_parts, count),
+    }
 }
 
 /// A placeholder of SQL with named parameters, in the order of the text: see [`expand_params`].
@@ -589,10 +667,11 @@ pub fn expand_params(
     sql: &str,
     dialect: Dialect,
     keys: usize,
+    key_parts: usize,
     names: &[String],
     first: usize,
 ) -> Result<(String, Vec<Slot>), String> {
-    let keys_replacement = if dialect.binds_arrays() { dialect.placeholder(1) } else { list(keys.max(1)) };
+    let keys_replacement = keys_replacement(dialect, keys, key_parts);
     let mut out = String::with_capacity(sql.len());
     let mut slots = Vec::new();
     let mut last = 0;
@@ -638,9 +717,10 @@ pub fn wrap_root<'a>(
         return Ok(sql.to_string());
     }
 
+    let render = &render.of(plan);
     let mut wrapped = format!("SELECT * FROM ({sql}\n) AS {OVERRIDE_ALIAS}");
     let column = |name: &str| override_column(plan, name, render.dialect);
-    let key = format!("{OVERRIDE_ALIAS}.{}", render.quote(&plan.key_alias));
+    let key = override_key(plan, render.dialect);
     if let Some(conditions) = root.conditions(render, &key, filter_keys, &column)? {
         let _ = write!(wrapped, " WHERE {conditions}");
     }
@@ -678,8 +758,12 @@ pub fn wrap_child<'a>(
         let column = column(order.column).ok_or(order.column)?;
         terms.push(format!("{column}{}", if order.descending { " DESC" } else { "" }));
     }
-    terms.push(format!("{OVERRIDE_ALIAS}.{}", render.quote(&plan.key_alias)));
-    let parent = format!("{OVERRIDE_ALIAS}.{}", render.quote(crate::PARENT_ALIAS));
+    terms.extend(override_key(plan, render.dialect));
+    let parent: Vec<String> = crate::part_aliases(crate::PARENT_ALIAS, plan.key_params())
+        .iter()
+        .map(|alias| format!("{OVERRIDE_ALIAS}.{}", render.quote(alias)))
+        .collect();
+    let parent = parent.join(", ");
 
     let mut wrapped = String::from("SELECT *");
     if options.paged() {
@@ -692,7 +776,8 @@ pub fn wrap_child<'a>(
     }
     let _ = write!(wrapped, " FROM ({sql}\n) AS {OVERRIDE_ALIAS}");
     // The keys are in the override; only the filter is added
-    if let Some(conditions) = options.conditions(render, "", false, &column)? {
+    let render = &render.of(plan);
+    if let Some(conditions) = options.conditions(render, &[], false, &column)? {
         let _ = write!(wrapped, " WHERE {conditions}");
     }
     if options.paged() {
@@ -717,11 +802,12 @@ pub fn count<'a>(
     override_sql: Option<(&str, bool)>,
     render: &Render,
 ) -> Result<String, &'a str> {
+    let render = &render.of(plan);
     match override_sql {
         None => {
             let mut sql =
                 format!("SELECT count(*) FROM {} AS {TABLE_ALIAS}", render.dialect.quote_table(plan.shape.table));
-            let key = format!("{TABLE_ALIAS}.{}", render.quote(plan.shape.key_column));
+            let key = key_exprs(TABLE_ALIAS, plan.shape.key_column, render.dialect);
             let column = |name: &str| Some(format!("{TABLE_ALIAS}.{}", render.quote(name)));
             if let Some(conditions) = root.conditions(render, &key, root.by_keys, &column)? {
                 let _ = write!(sql, " WHERE {conditions}");
@@ -730,7 +816,7 @@ pub fn count<'a>(
         }
         Some((override_sql, filter_keys)) => {
             let mut sql = format!("SELECT count(*) FROM ({}\n) AS {OVERRIDE_ALIAS}", trim_statement(override_sql));
-            let key = format!("{OVERRIDE_ALIAS}.{}", render.quote(&plan.key_alias));
+            let key = override_key(plan, render.dialect);
             let column = |name: &str| override_column(plan, name, render.dialect);
             if let Some(conditions) = root.conditions(render, &key, filter_keys, &column)? {
                 let _ = write!(sql, " WHERE {conditions}");
@@ -752,19 +838,26 @@ pub fn keys<'a>(
     override_sql: Option<(&str, bool)>,
     render: &Render,
 ) -> Result<String, &'a str> {
-    let alias = render.quote(&plan.key_alias);
-    let (mut sql, key, source): (String, String, &str) = match override_sql {
+    let render = &render.of(plan);
+    let (mut sql, key, source): (String, Vec<String>, &str) = match override_sql {
         None => {
-            let key = format!("{TABLE_ALIAS}.{}", render.quote(plan.shape.key_column));
+            let key = key_exprs(TABLE_ALIAS, plan.shape.key_column, render.dialect);
+            let selected: Vec<String> = key
+                .iter()
+                .zip(plan.key_aliases())
+                .map(|(key, alias)| format!("{key} AS {}", render.quote(alias)))
+                .collect();
             let sql = format!(
-                "SELECT {key} AS {alias} FROM {} AS {TABLE_ALIAS}",
+                "SELECT {} FROM {} AS {TABLE_ALIAS}",
+                selected.join(", "),
                 render.dialect.quote_table(plan.shape.table)
             );
             (sql, key, TABLE_ALIAS)
         }
         Some((override_sql, _)) => {
-            let key = format!("{OVERRIDE_ALIAS}.{alias}");
-            let sql = format!("SELECT {key} FROM ({}\n) AS {OVERRIDE_ALIAS}", trim_statement(override_sql));
+            let key = override_key(plan, render.dialect);
+            let sql =
+                format!("SELECT {} FROM ({}\n) AS {OVERRIDE_ALIAS}", key.join(", "), trim_statement(override_sql));
             (sql, key, OVERRIDE_ALIAS)
         }
     };
@@ -793,6 +886,11 @@ pub fn keys<'a>(
 fn override_column(plan: &QueryPlan, column: &str, dialect: Dialect) -> Option<String> {
     let alias = plan.filter_alias(column)?;
     Some(format!("{OVERRIDE_ALIAS}.{}", dialect.quote(alias)))
+}
+
+/// The columns of the key in an override used as a subquery: the aliases they are selected as.
+fn override_key(plan: &QueryPlan, dialect: Dialect) -> Vec<String> {
+    plan.key_aliases().map(|alias| format!("{OVERRIDE_ALIAS}.{}", dialect.quote(alias))).collect()
 }
 
 fn trim_statement(sql: &str) -> &str {
@@ -834,6 +932,79 @@ mod tests {
             "SELECT o.\"$key\" FROM (SELECT id AS \"$key\" FROM list\n) AS o WHERE o.\"$key\" = ANY($1)"
         );
         assert_eq!(keys(&plan, &root, Some(("SELECT 1", false)), &Render::default()), Err("name"));
+    }
+
+    static LINE_FIELDS: [Field; 3] = [
+        Field { name: "order_id", kind: FieldKind::Column { column: "order_id", ty: ValueType::TEXT } },
+        Field { name: "line_no", kind: FieldKind::Column { column: "line_no", ty: ValueType::TEXT } },
+        Field { name: "parts", kind: FieldKind::Child(Child::new("order_id, line_no", || &PART)) },
+    ];
+    static LINE: ViewShape = ViewShape::new("Line", "order_line", "order_id, line_no", &LINE_FIELDS);
+    static PART: ViewShape = ViewShape::new("Part", "part", "order_id, line_no, seq", &[]);
+
+    #[test]
+    fn composite_keys() {
+        let plan = QueryPlan::build(&LINE).unwrap();
+        assert_eq!(plan.key_alias, "order_id, line_no");
+        let by_keys = RootOptions { by_keys: true, ..RootOptions::default() };
+        // PostgreSQL: an array for each column of the key, unnested into rows
+        assert_eq!(
+            select(&plan, &by_keys),
+            "SELECT t0.\"order_id\" AS \"order_id\", t0.\"line_no\" AS \"line_no\" FROM \"order_line\" AS t0 \
+             WHERE t0.\"order_id\" = ANY($1) AND t0.\"line_no\" = ANY($2) AND (t0.\"order_id\", t0.\"line_no\") \
+             IN (SELECT * FROM unnest($1, $2))"
+        );
+        // The values of a filter come after the arrays
+        let filter = Filter::Compare { column: "line_no".into(), op: crate::filter::CompareOp::Gt, param: 0 };
+        let filtered = RootOptions { by_keys: true, filter: Some(filter), ..RootOptions::default() };
+        assert!(select(&plan, &filtered).ends_with("unnest($1, $2)) AND (t0.\"line_no\" > $3)"));
+
+        // A collection by the key of its parent: the columns of the foreign key as `$parent.n`,
+        // its own key as `$key.n`, ordered by its key
+        let parts = plan.children[0].plan().unwrap();
+        let aliases: Vec<&str> = parts.columns.iter().map(|c| c.alias.as_str()).collect();
+        assert_eq!(aliases, ["$key.0", "$key.1", "$key.2", "$parent.0", "$parent.1"]);
+        assert_eq!(parts.key_params(), 2);
+        let mysql = render(parts, &by_keys, &Render::new(Dialect::MySql).with_keys(2));
+        assert!(
+            mysql.ends_with(
+                "WHERE (t0.`order_id`, t0.`line_no`) IN ((?, ?), (?, ?)) ORDER BY t0.`order_id`, t0.`line_no`, t0.`seq`"
+            ),
+            "{mysql}"
+        );
+        let sqlite = render(parts, &by_keys, &Render::new(Dialect::Sqlite).with_keys(1));
+        assert!(sqlite.contains("WHERE (t0.\"order_id\", t0.\"line_no\") IN (VALUES (?, ?)) ORDER BY"), "{sqlite}");
+        let token = render(parts, &by_keys, &Render::new(Dialect::Sqlite).with_keys_token());
+        assert!(token.contains("WHERE (t0.\"order_id\", t0.\"line_no\") IN (:keys) ORDER BY"), "{token}");
+
+        // What `:keys` stands for in an override, and the keys of an override used as a subquery
+        assert_eq!(expand_keys("(a, b) IN (:keys)", Dialect::MySql, 2, 2), "(a, b) IN ((?, ?), (?, ?))");
+        assert_eq!(expand_keys("(a, b) IN (:keys)", Dialect::Sqlite, 1, 2), "(a, b) IN (VALUES (?, ?))");
+        assert_eq!(
+            expand_keys("(a, b) IN (:keys)", Dialect::Postgres, 5, 2),
+            "(a, b) IN (SELECT * FROM unnest($1, $2))"
+        );
+        let wrapped = wrap_root("SELECT 1", &plan, &by_keys, true, &Render::default()).unwrap();
+        assert!(
+            wrapped.contains(
+                "o.\"order_id\" = ANY($1) AND o.\"line_no\" = ANY($2) AND (o.\"order_id\", o.\"line_no\") IN"
+            )
+        );
+        assert_eq!(
+            keys(&plan, &RootOptions::default(), None, &Render::default()).unwrap(),
+            "SELECT t0.\"order_id\" AS \"order_id\", t0.\"line_no\" AS \"line_no\" FROM \"order_line\" AS t0"
+        );
+    }
+
+    #[test]
+    fn foreign_keys_have_a_column_per_key_column() {
+        static FIELDS: [Field; 1] = [Field { name: "parts", kind: FieldKind::Child(Child::new("order_id", || &PART)) }];
+        static WRONG: ViewShape = ViewShape::new("Wrong", "order_line", "order_id, line_no", &FIELDS);
+        let error = QueryPlan::build(&WRONG).unwrap_err().to_string();
+        assert!(
+            error.contains("`order_id` names 1 column(s), but the key of Wrong, `order_id, line_no`, has 2"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -1045,11 +1216,11 @@ mod tests {
             "SELECT t0.\"id\" AS \"$key\", t0.\"list_id\" AS \"$parent\", t0.\"my \"\"label\"\"\" AS \"label\" \
              FROM \"item\" AS t0 WHERE t0.\"list_id\" IN (?, ?) ORDER BY t0.\"position\", t0.\"id\""
         );
-        assert_eq!(expand_keys("WHERE x IN (:keys)", Dialect::Sqlite, 3), "WHERE x IN (?, ?, ?)");
-        assert_eq!(expand_keys("WHERE x = ANY($1)", Dialect::Postgres, 3), "WHERE x = ANY($1)");
-        assert_eq!(expand_keys("WHERE x = ANY(:keys)", Dialect::Postgres, 3), "WHERE x = ANY($1)");
+        assert_eq!(expand_keys("WHERE x IN (:keys)", Dialect::Sqlite, 3, 1), "WHERE x IN (?, ?, ?)");
+        assert_eq!(expand_keys("WHERE x = ANY($1)", Dialect::Postgres, 3, 1), "WHERE x = ANY($1)");
+        assert_eq!(expand_keys("WHERE x = ANY(:keys)", Dialect::Postgres, 3, 1), "WHERE x = ANY($1)");
         assert_eq!(
-            expand_keys("SELECT ':keys', x::keys, :keys_x FROM t WHERE x IN (:keys)", Dialect::MySql, 2),
+            expand_keys("SELECT ':keys', x::keys, :keys_x FROM t WHERE x IN (:keys)", Dialect::MySql, 2, 1),
             "SELECT ':keys', x::keys, :keys_x FROM t WHERE x IN (?, ?)"
         );
     }
@@ -1086,13 +1257,13 @@ mod tests {
                    /* :block */ AND d < :to AND e = :from";
         assert_eq!(param_names(sql), ["from", "to"]);
         let names = vec!["to".to_string(), "from".to_string()];
-        let (pg, slots) = expand_params(sql, Dialect::Postgres, 1, &names, 2).unwrap();
+        let (pg, slots) = expand_params(sql, Dialect::Postgres, 1, 1, &names, 2).unwrap();
         assert!(pg.ends_with("WHERE d >= $3 AND c.id IN ($1) /* :block */ AND d < $2 AND e = $3"), "{pg}");
         assert!(pg.contains("x::text, ':not' AS \"a:b\" -- :comment"), "{pg}");
         assert_eq!(slots, [Slot::Param(1), Slot::Keys, Slot::Param(0), Slot::Param(1)]);
-        let (sqlite, _) = expand_params(sql, Dialect::Sqlite, 2, &names, 1).unwrap();
+        let (sqlite, _) = expand_params(sql, Dialect::Sqlite, 2, 1, &names, 1).unwrap();
         assert!(sqlite.ends_with("WHERE d >= ? AND c.id IN (?, ?) /* :block */ AND d < ? AND e = ?"), "{sqlite}");
-        assert_eq!(expand_params(sql, Dialect::Sqlite, 1, &names[..1], 1).unwrap_err(), "from");
+        assert_eq!(expand_params(sql, Dialect::Sqlite, 1, 1, &names[..1], 1).unwrap_err(), "from");
     }
 
     #[test]

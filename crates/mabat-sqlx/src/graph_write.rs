@@ -45,6 +45,12 @@ impl<T: ViewEncoder<B> + Send + Sync + 'static, B: Backend> EntityWriter<B> for 
 
     fn write(&self, arenas: &Arenas, index: usize) -> Result<RowWrite<B>, Error> {
         let arena = arenas.get(&shape_id(T::shape())).and_then(|a| a.downcast_ref::<Vec<T>>());
+        if mabat_core::column_count(T::shape().key_column) > 1 {
+            return Err(Error::Write {
+                view: T::shape().name,
+                message: "an entity with a composite key cannot be saved in a graph; save it with `save`".to_string(),
+            });
+        }
         arena.expect("the arena of a counted entity")[index].write(false)
     }
 

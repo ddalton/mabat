@@ -249,24 +249,32 @@ impl<B: Backend> Node<B> {
                     .collect();
                 sums.push(SumColumns { alias_prefix: sum.alias_prefix.clone(), variants });
             }
-            // (name in key_columns, alias in the result)
-            let mut aliases = vec![(KEY_ALIAS.to_string(), plan.key_alias.clone())];
-            if let Link::Child { .. } = plan.link {
-                aliases.push((PARENT_ALIAS.to_string(), PARENT_ALIAS.to_string()));
+            // (name in key_columns, aliases of its columns in the result): one column, or
+            // those of a composite key
+            let parts = |alias: &str, columns: &str| mabat_core::part_aliases(alias, mabat_core::column_count(columns));
+            let mut aliases = vec![(KEY_ALIAS.to_string(), plan.key_aliases().map(str::to_string).collect::<Vec<_>>())];
+            if let Link::Child { fk, .. } = plan.link {
+                aliases.push((PARENT_ALIAS.to_string(), parts(PARENT_ALIAS, fk)));
             }
             // The foreign keys of the selected to-one fields
             for (field, _) in plan.shape.fields.iter().zip(&plan.selected).filter(|(_, selected)| **selected) {
-                if let FieldKind::ToOne { .. } = field.kind {
+                if let FieldKind::ToOne { fk, .. } = field.kind {
                     let ref_alias = format!("{REF_ALIAS_PREFIX}{}", field.name);
-                    aliases.push((ref_alias.clone(), ref_alias));
+                    let columns = parts(&ref_alias, fk);
+                    aliases.push((ref_alias, columns));
                 }
             }
             if plan.columns.iter().any(|c| c.alias == INDEX_ALIAS) {
-                aliases.push((INDEX_ALIAS.to_string(), INDEX_ALIAS.to_string()));
+                aliases.push((INDEX_ALIAS.to_string(), vec![INDEX_ALIAS.to_string()]));
             }
-            for (name, alias) in aliases {
-                let column = KeyColumn::resolve::<B>(row, position(&columns, &alias), &alias)
-                    .map_err(|source| Error::Decode { view, path: join(&path, &alias), source })?;
+            for (name, aliases) in aliases {
+                let resolved: Vec<(Option<usize>, String)> =
+                    aliases.into_iter().map(|alias| (position(&columns, &alias), alias)).collect();
+                let column = KeyColumn::resolve_all::<B>(row, &resolved).map_err(|source| Error::Decode {
+                    view,
+                    path: join(&path, &name),
+                    source,
+                })?;
                 key_columns.push((name, column));
             }
         }
@@ -314,15 +322,20 @@ impl<B: Backend> Node<B> {
     }
 
     pub(crate) fn key(&self, row: &B::Row, alias: &str) -> Result<Option<Key>, Error> {
-        let column =
-            match self.key_columns.iter().find(|(a, _)| a == alias) {
-                Some((_, column)) => *column,
-                None => {
-                    let name = if alias == KEY_ALIAS { &self.key_alias } else { alias };
-                    KeyColumn::resolve::<B>(row, position(&self.columns, name), name)
-                        .map_err(|source| Error::Decode { view: self.view, path: self.path_of(alias), source })?
-                }
-            };
+        let column = match self.key_columns.iter().find(|(a, _)| a == alias) {
+            Some((_, column)) => column.clone(),
+            None => {
+                let name = if alias == KEY_ALIAS { &self.key_alias } else { alias };
+                let columns: Vec<(Option<usize>, String)> = mabat_core::columns(name)
+                    .map(|alias| (position(&self.columns, alias), alias.to_string()))
+                    .collect();
+                KeyColumn::resolve_all::<B>(row, &columns).map_err(|source| Error::Decode {
+                    view: self.view,
+                    path: self.path_of(alias),
+                    source,
+                })?
+            }
+        };
         column.read::<B>(row).map_err(|source| Error::Decode { view: self.view, path: self.path_of(alias), source })
     }
 }
@@ -1149,12 +1162,12 @@ fn statement(
         (None, _) => Ok(sql::render(plan, &RootOptions { by_keys: has_keys, ..options.clone() }, render).into()),
         (Some(_), Link::Root) => unreachable!("a root override runs through `root_override`"),
         (Some(active), Link::Child { .. }) => {
-            let own = sql::expand_keys(&active.sql, dialect, render.keys);
+            let own = sql::expand_keys(&active.sql, dialect, render.keys, plan.key_params());
             let sql = sql::wrap_child(&own, plan, options, render)
                 .map_err(|column| Error::ColumnNotSelected { view, column: column.to_string() })?;
             Ok(sql.into())
         }
-        (Some(active), _) => Ok(sql::expand_keys(&active.sql, dialect, render.keys).into()),
+        (Some(active), _) => Ok(sql::expand_keys(&active.sql, dialect, render.keys, plan.key_params()).into()),
     }
 }
 
@@ -1246,8 +1259,9 @@ impl KeysQuery {
 pub(crate) fn read_keys<B: Backend>(plan: &QueryPlan, rows: &[B::Row]) -> Result<Vec<Key>, Error> {
     let Some(first) = rows.first() else { return Ok(Vec::new()) };
     let decode = |source| Error::Decode { view: plan.shape.name, path: plan.key_alias.clone(), source };
-    let column =
-        KeyColumn::resolve::<B>(first, B::find_column(first, &plan.key_alias), &plan.key_alias).map_err(decode)?;
+    let columns: Vec<(Option<usize>, String)> =
+        plan.key_aliases().map(|alias| (B::find_column(first, alias), alias.to_string())).collect();
+    let column = KeyColumn::resolve_all::<B>(first, &columns).map_err(decode)?;
     let mut found = Vec::with_capacity(rows.len());
     for row in rows {
         if let Some(key) = column.read::<B>(row).map_err(decode)? {
@@ -1284,10 +1298,11 @@ fn root_override<B: Backend>(
     if active.keys_param && !has_keys {
         return Err(Error::KeysRequired { view, origin: active.origin.to_string() });
     }
-    let (own, slots) = sql::expand_params(&active.sql, B::DIALECT, render.keys, &options.params, options.first_param())
-        .map_err(|name| Error::Params {
-            view,
-            message: format!("the root query takes `:{name}`, but no value is bound to it"),
+    let parts = plan.key_params();
+    let first = options.first_param(parts);
+    let (own, slots) =
+        sql::expand_params(&active.sql, B::DIALECT, render.keys, parts, &options.params, first).map_err(|name| {
+            Error::Params { view, message: format!("the root query takes `:{name}`, but no value is bound to it") }
         })?;
     let filter_keys = has_keys && !active.keys_param;
     if B::DIALECT.binds_arrays() || options.params.is_empty() {

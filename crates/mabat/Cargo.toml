@@ -27,6 +27,7 @@ mabat-sqlx.workspace = true
 
 [dev-dependencies]
 chrono = { workspace = true, features = ["serde"] }
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
@@ -44,6 +45,10 @@ required-features = ["postgres"]
 
 [[test]]
 name = "contract"
+required-features = ["postgres"]
+
+[[test]]
+name = "composite"
 required-features = ["postgres"]
 
 [[test]]

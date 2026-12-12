@@ -1002,7 +1002,7 @@ pub mod __private {
     pub use crate::write::{
         ChangeFallback, ChangeProbe, ChangeViaEq, JsonWriteFallback, JsonWriteProbe, JsonWriteViaSerialize,
         KeyFallback, KeyProbe, KeyViaInto, OwnedProbe, WriteFallback, WriteOwned, WriteOwnedFallback, WriteProbe,
-        WriteViaEncode, Written, changes, target_key, variant_table,
+        WriteViaEncode, Written, changes, composite_key, target_key, variant_table,
     };
     pub use crate::write::{EmbeddedEncoder, RowWrite, ViewEncoder};
     pub use mabat_core::{

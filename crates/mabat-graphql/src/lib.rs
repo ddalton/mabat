@@ -166,22 +166,32 @@ where
     }
 
     /// A root field `name(key): T` that loads the value of the view with the key, `null` if
-    /// there is none.
+    /// there is none. A view with a composite key takes an argument for each column of its key,
+    /// named after the fields that hold them: `line(order_id: 7, line_no: 2)`.
     pub fn by_key<T: ViewDecoder<B>>(mut self, name: &str) -> Self {
         let shape = T::shape();
         let type_name = self.types.view(shape);
-        let (key_type, key_scalar) = self.types.key(shape);
+        let key = self.types.key(shape);
+        let arguments: Vec<InputValue> = key.iter().map(|(name, ty, _)| InputValue::new(name, ty.clone())).collect();
+        let key: Arc<[(String, Option<mabat::shape::Scalar>)]> =
+            key.into_iter().map(|(name, _, scalar)| (name, scalar)).collect();
         let loader = self.loader::<T>();
         let field = Field::new(name, TypeRef::named(type_name), move |ctx| {
             let loader = loader.clone();
+            let key = key.clone();
             FieldFuture::new(async move {
                 let mut request = request(shape, &ctx.ctx.field())?;
-                request.keys = vec![args::key(key_scalar, ctx.args.try_get("key")?.as_value())?];
+                // The value of each column of the key
+                let mut parts = Vec::with_capacity(key.len());
+                for (name, scalar) in key.iter() {
+                    parts.push(args::key(*scalar, ctx.args.try_get(name)?.as_value())?);
+                }
+                request.keys = vec![if parts.len() == 1 { parts.remove(0) } else { Key::Composite(parts.into()) }];
                 let mut values = loader(request).await.map_err(|e| async_graphql::Error::new(e.to_string()))?;
                 Ok(values.pop().map(FieldValue::owned_any))
             })
-        })
-        .argument(InputValue::new("key", key_type));
+        });
+        let field = arguments.into_iter().fold(field, Field::argument);
         self.query = self.query.field(field);
         self
     }

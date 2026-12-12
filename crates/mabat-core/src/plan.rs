@@ -40,6 +40,19 @@ pub enum PlanError {
     Selection { view: &'static str, path: String, field: String, reason: &'static str },
     #[error("{view} at `{path}`: `join` cannot select {target} in the query of {view}: {reason}")]
     UnsupportedJoin { view: &'static str, path: String, target: &'static str, reason: &'static str },
+    #[error(
+        "{view} at `{path}`: `{fk}` names {found} column(s), but the key of {target}, `{key}`, has {expected}: a \
+         foreign key names one column for each column of the key it references, in the order of the key"
+    )]
+    KeyColumns {
+        view: &'static str,
+        path: String,
+        fk: &'static str,
+        found: usize,
+        target: &'static str,
+        key: &'static str,
+        expected: usize,
+    },
 }
 
 /// A query in the plan of a view.
@@ -50,7 +63,8 @@ pub struct QueryPlan {
     pub path: String,
     pub link: Link,
     /// Alias of the key column: the alias of the field that holds the key, or [`KEY_ALIAS`]
-    /// if the view has no such field.
+    /// if the view has no such field. For a composite key, the aliases of its columns
+    /// separated by commas: of their fields, `order_id, line_no`, or `$key.0, $key.1`.
     pub key_alias: String,
     pub columns: Vec<SelectColumn>,
     /// Ordering of the rows of a child query.
@@ -301,13 +315,22 @@ impl QueryPlan {
             }
         }
 
-        let mut columns = vec![SelectColumn::new(shape.key_column, KEY_ALIAS)];
+        // The key, one column for each of its columns: `$key`, or `$key.0`, `$key.1`, …
+        let key_parts = crate::column_count(shape.key_column);
+        let mut columns: Vec<SelectColumn> = crate::columns(shape.key_column)
+            .zip(crate::part_aliases(KEY_ALIAS, key_parts))
+            .map(|(column, alias)| SelectColumn::new(column, alias))
+            .collect();
         if let Link::Child { fk, through } = &link {
-            columns.push(if through.is_some() {
-                SelectColumn::link(*fk, PARENT_ALIAS)
-            } else {
-                SelectColumn::new(*fk, PARENT_ALIAS)
-            });
+            // The key of the parent, as the rows reference it
+            let parts = crate::column_count(fk);
+            for (column, alias) in crate::columns(fk).zip(crate::part_aliases(PARENT_ALIAS, parts)) {
+                columns.push(if through.is_some() {
+                    SelectColumn::link(column, alias)
+                } else {
+                    SelectColumn::new(column, alias)
+                });
+            }
         }
         if let Some(child) = child {
             let column = |name: &'static str, alias| {
@@ -360,6 +383,10 @@ impl QueryPlan {
                     row.add_embedded(embedded(), column_prefix, &format!("{}.", field.name), top)?;
                 }
                 FieldKind::Child(spec) => {
+                    Self::check_key_columns(shape, &field_path, spec.fk, shape)?;
+                    if let Some(through) = &spec.through {
+                        Self::check_key_columns(shape, &field_path, through.target, (spec.shape)())?;
+                    }
                     let link = Link::Child { fk: spec.fk, through: spec.through };
                     let entry = Entry {
                         shape: (spec.shape)(),
@@ -376,7 +403,11 @@ impl QueryPlan {
                 }
                 FieldKind::ToOne { fk, shape: target, graph, recursion, join, .. } => {
                     let ref_alias = format!("{REF_ALIAS_PREFIX}{}", field.name);
-                    columns.push(SelectColumn::new(*fk, ref_alias.clone()));
+                    Self::check_key_columns(shape, &field_path, fk, target())?;
+                    let parts = crate::column_count(fk);
+                    for (column, alias) in crate::columns(fk).zip(crate::part_aliases(&ref_alias, parts)) {
+                        columns.push(SelectColumn::new(column, alias));
+                    }
                     if *join {
                         let target = target();
                         let error = |reason| PlanError::UnsupportedJoin {
@@ -453,6 +484,8 @@ impl QueryPlan {
         }
 
         for query in variants {
+            // The key of a variant table is the key of the view that holds the enum
+            Self::check_key_columns(shape, &query.path, query.shape.key_column, shape)?;
             let entry = Entry {
                 shape: query.shape,
                 path: query.path,
@@ -485,21 +518,32 @@ impl QueryPlan {
             _ => None,
         };
 
-        // The key column is named after the field that holds it, if one does, selected or not:
-        // the name overrides give it (MPA-OVR-3). It is selected once.
-        let mut key_alias = KEY_ALIAS.to_string();
-        let key_field = shape
-            .fields
-            .iter()
-            .zip(&selected)
-            .find(|(f, _)| matches!(f.kind, FieldKind::Column { column, .. } if column == shape.key_column));
-        if let Some((field, selected)) = key_field {
-            if *selected {
-                columns.remove(0);
-            } else {
-                columns[0].alias = field.name.to_string();
+        // A key column is named after the field that holds it, if one does, selected or not:
+        // the name overrides give it (MPA-OVR-3). It is selected once. The columns of a
+        // composite key are named after their fields when each of them has one.
+        let key_fields: Vec<Option<(String, bool)>> = crate::columns(shape.key_column)
+            .map(|column| Self::key_field(shape, column, key_parts, &selected))
+            .collect();
+        let mut key_aliases = crate::part_aliases(KEY_ALIAS, key_parts);
+        if key_fields.iter().all(Option::is_some) {
+            // From the last, so that the positions of the columns before it hold
+            for (part, field) in key_fields.into_iter().enumerate().rev() {
+                let (alias, selected) = field.expect("every key column has a field");
+                if selected {
+                    columns.remove(part);
+                } else {
+                    columns[part].alias.clone_from(&alias);
+                }
+                key_aliases[part] = alias;
             }
-            key_alias = field.name.to_string();
+        }
+        let key_alias = key_aliases.join(", ");
+        if cte.is_some() && key_parts > 1 {
+            return Err(PlanError::UnsupportedRecursion {
+                view: shape.name,
+                path,
+                reason: "`recursive = \"cte\"` needs a key of one column; use `depth = n` with a composite key",
+            });
         }
 
         let filter_columns = Self::filter_columns(shape, &link, cte.is_some(), &columns);
@@ -541,7 +585,9 @@ impl QueryPlan {
                     let _ = row.add_embedded(embedded(), column_prefix, &format!("{}.", field.name), Some((0, "")));
                 }
                 FieldKind::ToOne { fk, .. } => {
-                    all.push(SelectColumn::new(*fk, format!("{REF_ALIAS_PREFIX}{}", field.name)));
+                    let aliases =
+                        crate::part_aliases(&format!("{REF_ALIAS_PREFIX}{}", field.name), crate::column_count(fk));
+                    all.extend(crate::columns(fk).zip(aliases).map(|(column, alias)| SelectColumn::new(column, alias)));
                 }
                 FieldKind::Child(_) => {}
             }
@@ -558,6 +604,65 @@ impl QueryPlan {
             }
         }
         columns
+    }
+
+    /// A foreign key names one column for each column of the key it references.
+    fn check_key_columns(
+        view: &'static ViewShape,
+        path: &str,
+        fk: &'static str,
+        target: &'static ViewShape,
+    ) -> Result<(), PlanError> {
+        let (found, expected) = (crate::column_count(fk), crate::column_count(target.key_column));
+        if found == expected {
+            return Ok(());
+        }
+        Err(PlanError::KeyColumns {
+            view: view.name,
+            path: path.to_string(),
+            fk,
+            found,
+            target: target.name,
+            key: target.key_column,
+            expected,
+        })
+    }
+
+    /// The field that holds a key column: its alias and whether it is selected. A column of a
+    /// composite key may also be a field of an embedded struct, such as a struct of the key.
+    fn key_field(
+        shape: &'static ViewShape,
+        column: &str,
+        key_parts: usize,
+        selected: &[bool],
+    ) -> Option<(String, bool)> {
+        fn embedded(fields: &'static [Field], column: &str, column_prefix: &str, alias_prefix: &str) -> Option<String> {
+            fields.iter().find_map(|field| match &field.kind {
+                FieldKind::Column { column: c, .. } if format!("{column_prefix}{c}") == column => {
+                    Some(format!("{alias_prefix}{}", field.name))
+                }
+                FieldKind::Embedded { column_prefix: p, shape } => match &shape().kind {
+                    EmbeddedKind::Product { fields } => embedded(
+                        fields,
+                        column,
+                        &format!("{column_prefix}{p}"),
+                        &format!("{alias_prefix}{}.", field.name),
+                    ),
+                    EmbeddedKind::Sum(_) => None,
+                },
+                _ => None,
+            })
+        }
+        shape.fields.iter().zip(selected).find_map(|(field, selected)| match &field.kind {
+            FieldKind::Column { column: c, .. } if *c == column => Some((field.name.to_string(), *selected)),
+            FieldKind::Embedded { column_prefix, shape } if key_parts > 1 => match &shape().kind {
+                EmbeddedKind::Product { fields } => {
+                    embedded(fields, column, column_prefix, &format!("{}.", field.name)).map(|alias| (alias, *selected))
+                }
+                EmbeddedKind::Sum(_) => None,
+            },
+            _ => None,
+        })
     }
 
     /// The alias an override of the query selects `column` as, for a filter or an order that
@@ -625,6 +730,21 @@ impl QueryPlan {
             Self::build_inner(entry.shape, entry.path, entry.link, entry.order_by, entry.child, entry.selection, stack);
         stack.pop();
         Ok(ChildQuery::Query(Box::new(plan?)))
+    }
+
+    /// The number of columns of the keys the query is selected by: of the key of its view, or
+    /// for a collection of the key of its parent. On PostgreSQL, the keys are that many array
+    /// parameters, `$1`, `$2`, …
+    pub fn key_params(&self) -> usize {
+        match &self.link {
+            Link::Child { fk, .. } => crate::column_count(fk),
+            Link::Root | Link::ToOne { .. } | Link::Variant { .. } => crate::column_count(self.shape.key_column),
+        }
+    }
+
+    /// The aliases of the columns of the key, see [`QueryPlan::key_alias`].
+    pub fn key_aliases(&self) -> impl Iterator<Item = &str> + Clone {
+        crate::columns(&self.key_alias)
     }
 
     /// Name of the query in its plan: its path, or `$root` for the root query. Overrides
