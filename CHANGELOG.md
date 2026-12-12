@@ -6,6 +6,8 @@ All notable changes to Mabat are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-12
+
 ### Added
 
 - **Composite keys.** `#[view(key = "order_id, line_no")]` names the columns of a key of several columns, and
