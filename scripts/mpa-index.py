@@ -40,6 +40,7 @@ capabilities = [
     ("joined-references", "To-one references selected by the query of their view, with a LEFT JOIN, instead of a query of their own; the referenced view loads its own collections and references below", ["#[view(to_one(fk, join))]"], ["MPA-VIEW-15", "MPA-PLAN-6"]),
     ("typed-keys-and-filters", "Keys and filter values checked against the types of the view's fields when the program is compiled", ["Load::by_key", "Load::filter_by", "View::columns", "mabat::filter::Column"], ["MPA-LOAD-3", "MPA-LOAD-20"]),
     ("filterable-columns", "Columns loads filter and order by without a field for them, which overrides have to select, so that an override never breaks a filter", ["#[view(filterable)]", "Error::ColumnNotSelected"], ["MPA-VIEW-14", "MPA-LOAD-7", "MPA-OVR-3"]),
+    ("composite-keys", "Views of tables whose key has several columns, with collections, links and references by as many columns, loaded by tuples of keys and saved", ['#[view(key = "a, b")]', 'child(fk = "a, b")', 'to_one(fk = "a, b")', "#[view(embed, key)]", "Key::Composite"], ["MPA-VIEW-16", "MPA-PLAN-7", "MPA-OVR-4", "MPA-WRITE-2"]),
     ("qualified-tables", "Tables qualified by their schema", ['#[view(table = "schema.table")]'], ["MPA-VIEW-1"]),
     ("collections", "To-many collections, ordered, placed by index, or as maps", ["#[view(child(fk, order_by, index, key))]"], ["MPA-VIEW-9", "MPA-VIEW-10"]),
     ("many-to-many", "Collections through a link table", ["#[view(child(through, target))]"], ["MPA-VIEW-9"]),
@@ -71,7 +72,7 @@ capabilities = [
 
 attributes = [
     ("table", "struct, variant", '#[view(table = "t")]', "The table of a view, or of a variant", ["MPA-VIEW-1", "MPA-SUM-3"]),
-    ("key", "struct, variant", '#[view(key = "c")]', "The key column, id by default", ["MPA-VIEW-2", "MPA-SUM-3"]),
+    ("key", "struct, variant", '#[view(key = "c")] or #[view(key = "a, b")]', "The key column, id by default, or the columns of a composite key", ["MPA-VIEW-2", "MPA-VIEW-16", "MPA-SUM-3"]),
     ("filterable", "struct", '#[view(filterable = "a, b")] or #[view(filterable(a: T, b: U))]', "Columns of the table that loads filter and order by without a field for them, with the types of their values or not", ["MPA-VIEW-14", "MPA-LOAD-7", "MPA-LOAD-20"]),
     ("embedded", "struct", "#[view(embedded)]", "A struct stored in columns of the containing view, generic over types or not", ["MPA-VIEW-3", "MPA-VIEW-4"]),
     ("databases", "struct, enum", '#[view(databases = "postgres, mysql")]', "Limit the databases a view is decoded and encoded on", ["MPA-DB-2"]),
@@ -86,6 +87,7 @@ attributes = [
     ("computed", "field", "#[view(computed)]", "A value SQL computes, not a column of the table", ["MPA-VIEW-13"]),
     ("embed", "field", "#[view(embed)]", "An embedded struct or enum", ["MPA-VIEW-7"]),
     ("prefix", "field", '#[view(embed(prefix = "p_"))]', "The column prefix of an embedded value", ["MPA-VIEW-7"]),
+    ("key", "field", "#[view(embed, key)]", "An embedded struct that holds the columns of the view's composite key", ["MPA-VIEW-16"]),
     ("to_one", "field", '#[view(to_one(fk = "c"))]', "A reference to another view", ["MPA-VIEW-8"]),
     ("child", "field", '#[view(child(fk = "c"))]', "A to-many collection", ["MPA-VIEW-9", "MPA-VIEW-10"]),
     ("join", "to_one", 'to_one(fk = "c", join)', "Select the referenced row in the query of the view, with a LEFT JOIN", ["MPA-VIEW-15", "MPA-PLAN-6"]),

@@ -388,6 +388,8 @@ macro_rules! common_methods {
                 crate::key::Key::Int(key) => args.add(*key),
                 crate::key::Key::Text(key) => args.add(key.as_str()),
                 crate::key::Key::Uuid(key) => args.add(*key),
+                // A value for each column of the key
+                crate::key::Key::Composite(parts) => parts.iter().try_for_each(|part| Self::add_key(args, part)),
             }
         }
 
@@ -441,6 +443,9 @@ macro_rules! bind_each {
                 crate::key::KeyList::Int(keys) => keys.iter().try_for_each(|key| args.add(*key)),
                 crate::key::KeyList::Text(keys) => keys.iter().try_for_each(|key| args.add(key.as_str())),
                 crate::key::KeyList::Uuid(keys) => keys.iter().try_for_each(|key| args.add(*key)),
+                // Row by row: the values of the columns of each key
+                crate::key::KeyList::Composite(columns) => (0..keys.len())
+                    .try_for_each(|i| columns.iter().try_for_each(|column| add_each_key(args, &column.slice(i)))),
             }
         }
 
@@ -465,6 +470,14 @@ macro_rules! bind_each {
                 Some(KeyList::Uuid(keys)) => {
                     for key in keys {
                         query = query.bind(key);
+                    }
+                }
+                // Row by row: the values of the columns of each key
+                Some(keys @ KeyList::Composite(_)) => {
+                    for value in keys.into_bound() {
+                        if let Bound::One(value) = value {
+                            query = one(query, value);
+                        }
                     }
                 }
                 None => {}

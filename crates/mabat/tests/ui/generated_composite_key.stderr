@@ -1,0 +1,5 @@
+error: `generated` applies to a key of one column; the application assigns a composite key
+ --> tests/ui/generated_composite_key.rs:8:5
+  |
+8 |     line_no: Option<i32>,
+  |     ^^^^^^^

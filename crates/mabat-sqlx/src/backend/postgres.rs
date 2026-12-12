@@ -27,6 +27,8 @@ impl Backend for Postgres {
             KeyList::Int(keys) => args.add(keys),
             KeyList::Text(keys) => args.add(keys),
             KeyList::Uuid(keys) => args.add(keys),
+            // An array for each column of the key
+            KeyList::Composite(columns) => columns.iter().try_for_each(|column| Self::add_keys(args, column)),
         }
     }
 
@@ -268,12 +270,18 @@ fn bind(
     keys: Option<KeyList>,
     values: Vec<Bound>,
 ) -> Query<'_, Postgres, PgArguments> {
-    query = match keys {
-        Some(KeyList::Int(keys)) => query.bind(keys),
-        Some(KeyList::Text(keys)) => query.bind(keys),
-        Some(KeyList::Uuid(keys)) => query.bind(keys),
-        None => query,
-    };
+    fn bind_keys(query: Query<'_, Postgres, PgArguments>, keys: KeyList) -> Query<'_, Postgres, PgArguments> {
+        match keys {
+            KeyList::Int(keys) => query.bind(keys),
+            KeyList::Text(keys) => query.bind(keys),
+            KeyList::Uuid(keys) => query.bind(keys),
+            // An array for each column of the key
+            KeyList::Composite(columns) => columns.into_iter().fold(query, bind_keys),
+        }
+    }
+    if let Some(keys) = keys {
+        query = bind_keys(query, keys);
+    }
     for value in values {
         query = match value {
             Bound::One(value) => match value {

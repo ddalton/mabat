@@ -122,7 +122,7 @@ async fn check_query<B: Backend>(
     // The override, if any
     let mut active = None;
     if let Some(override_) = override_ {
-        match inspect::<B>(conn, &override_.sql).await? {
+        match inspect::<B>(conn, &override_.sql, query.key_params()).await? {
             Err(message) => report.push(query.diagnostic(Some(override_), "M0103", "does not prepare", vec![message])),
             Ok(statement) => {
                 if let Some((found, keys_param)) = query.compare(&statement, Some(override_), report) {
@@ -136,7 +136,7 @@ async fn check_query<B: Backend>(
     // The generated query is checked too: it runs when there is no valid override, and in
     // shadow mode. A problem with it is a warning when a valid override replaces it.
     let mut generated_report = Report::default();
-    match inspect::<B>(conn, &query.query.sql).await? {
+    match inspect::<B>(conn, &query.query.sql, query.key_params()).await? {
         Err(message) => generated_report.push(query.diagnostic(None, "M0103", "does not prepare", vec![message])),
         Ok(statement) => {
             if let Some((found, _)) = query.compare(&statement, None, &mut generated_report) {
@@ -179,15 +179,19 @@ async fn check_query<B: Backend>(
 /// On MySQL and SQLite, the keys placeholder `:keys` stands for one key.
 ///
 /// Returns the database's message if the statement does not prepare.
-async fn inspect<B: Backend>(conn: &mut B::Connection, sql: &str) -> Result<Result<Inspected, String>, sqlx::Error> {
+async fn inspect<B: Backend>(
+    conn: &mut B::Connection,
+    sql: &str,
+    key_parts: usize,
+) -> Result<Result<Inspected, String>, sqlx::Error> {
     // SQLx caches prepared statements by their SQL. Postgres infers the parameter types of a
     // statement prepared without arguments, e.g. `smallint[]` for `smallint_column = ANY($1)`,
     // while a load binds integer keys as `bigint[]`: the comment keeps the statements of the
     // checks apart from the statements that loads run on the same connection.
     // Named parameters are placeholders after the keys, as when they are bound
     let names = sql::param_names(sql);
-    let first = if sql::takes_keys(sql) { 2 } else { 1 };
-    let expanded = sql::expand_params(sql, B::DIALECT, 1, &names, first).expect("every name is a parameter");
+    let first = if sql::takes_keys(sql) { 1 + key_parts } else { 1 };
+    let expanded = sql::expand_params(sql, B::DIALECT, 1, key_parts, &names, first).expect("every name is a parameter");
     let sql = format!("/* mabat check */ {}", expanded.0);
     B::inspect(conn, sql).await
 }
@@ -196,6 +200,19 @@ struct Query<'a> {
     view: &'a ViewManifest,
     query: &'a QueryManifest,
     link_class: LinkClass,
+}
+
+impl Query<'_> {
+    /// The number of columns of the keys the query is selected by, as
+    /// `mabat_core::QueryPlan::key_params`: of the foreign key of a collection, else of the
+    /// key of the view.
+    fn key_params(&self) -> usize {
+        match &self.query.link {
+            LinkManifest::Child { fk, .. } if !fk.is_empty() => mabat_core::column_count(fk),
+            LinkManifest::Child { .. } => 1,
+            _ => mabat_core::column_count(&self.query.key_alias),
+        }
+    }
 }
 
 /// A column a query needs to select.
@@ -261,7 +278,10 @@ impl Query<'_> {
             .map(|c| {
                 let key = match c.role {
                     Role::Key | Role::Parent | Role::Reference => true,
-                    Role::Field => c.alias == self.query.key_alias || self.links_below(&c.alias),
+                    Role::Field => {
+                        mabat_core::columns(&self.query.key_alias).any(|alias| alias == c.alias)
+                            || self.links_below(&c.alias)
+                    }
                     Role::Index | Role::MapKey | Role::Computed | Role::Filter => false,
                 };
                 Expected { alias: &c.alias, column: c.r#type.as_ref(), optional: c.optional, key }
@@ -416,7 +436,7 @@ impl Query<'_> {
         let (named, occurrences) = match sql {
             Some(sql) => {
                 let names = sql::param_names(sql);
-                let occurrences = sql::expand_params(sql, mabat_core::sql::Dialect::Sqlite, 1, &names, 1)
+                let occurrences = sql::expand_params(sql, mabat_core::sql::Dialect::Sqlite, 1, 1, &names, 1)
                     .map(|(_, slots)| slots.iter().filter(|s| matches!(s, sql::Slot::Param(_))).count())
                     .unwrap_or(0);
                 (names.len(), occurrences)
@@ -433,6 +453,39 @@ impl Query<'_> {
             LinkManifest::Child { .. } | LinkManifest::Variant { .. } => (self.link_class, "parent keys"),
             LinkManifest::ToOne { .. } => (self.link_class, "referenced keys"),
         };
+        // A composite key takes an array for each of its columns, or a row of parameters per key
+        let parts = self.key_params();
+        if parts > 1 {
+            return match &statement.params {
+                InspectedParams::Types(types) => match &types[..types.len().saturating_sub(named)] {
+                    [] if root => Ok(false),
+                    arrays if arrays.len() == parts && arrays.iter().all(|(class, _)| class.is_some()) => Ok(true),
+                    arrays if arrays.len() == parts => Err(vec![format!(
+                        "the first {parts} parameters are the arrays of the columns of the {of}, one for each \
+                         column of the key; use them as `(a, b) IN (SELECT * FROM unnest($1::t[], $2::u[]))`"
+                    )]),
+                    other => Err(vec![format!(
+                        "the query takes {} parameter(s), expected {parts}: an array for each column of the {of}",
+                        other.len()
+                    )]),
+                },
+                InspectedParams::Count(count) => {
+                    let takes_keys = sql.is_some_and(|sql| sql.contains(KEYS_TOKEN));
+                    if !takes_keys && !root {
+                        return Err(vec![format!("the query needs to take the {of} as `(a, b) IN ({KEYS_TOKEN})`")]);
+                    }
+                    let expected = if takes_keys { parts } else { 0 } + occurrences;
+                    if *count != expected {
+                        let other = count - expected.min(*count);
+                        return Err(vec![format!(
+                            "the query takes {other} other parameter(s); only the keys can be bound, as \
+                             `(a, b) IN ({KEYS_TOKEN})`"
+                        )]);
+                    }
+                    Ok(takes_keys)
+                }
+            };
+        }
         match &statement.params {
             InspectedParams::Types(types) => match &types[..types.len().saturating_sub(named)] {
                 [] if root => Ok(false),

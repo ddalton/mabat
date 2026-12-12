@@ -205,25 +205,32 @@ impl<B: Backend> RowWrite<B> {
             || self.variants.iter().filter_map(|(_, _, row)| row.as_ref()).any(RowWrite::has_graph_refs)
     }
 
-    /// Write `column` as `key`, or NULL.
+    /// Write `column` as `key`, or NULL: for the columns of a composite foreign key, separated
+    /// by commas, each as the value of its column of the key.
     pub(crate) fn bind_key(&mut self, column: String, key: Option<&Key>) -> Result<(), Error> {
-        match key {
-            Some(key) => {
-                B::add_key(&mut self.args, key).map_err(|e| self.error(format!("cannot encode `{column}`: {e}")))?;
-                if let Some(owned) = &mut self.owned {
-                    owned.push(Owned::Key(key.clone()));
-                }
-                self.columns.push((column, ColumnValue::Bound));
+        let Some(key) = key else {
+            mabat_core::columns(&column).for_each(|column| self.null(column.to_string()));
+            return Ok(());
+        };
+        if key.parts().len() != mabat_core::column_count(&column) {
+            return Err(self.error(format!("`{column}` does not have a column for each column of the key {key:?}")));
+        }
+        for (column, part) in mabat_core::columns(&column).zip(key.parts()) {
+            B::add_key(&mut self.args, part).map_err(|e| self.error(format!("cannot encode `{column}`: {e}")))?;
+            if let Some(owned) = &mut self.owned {
+                owned.push(Owned::Key(part.clone()));
             }
-            None => self.null(column),
+            self.columns.push((column.to_string(), ColumnValue::Bound));
         }
         Ok(())
     }
 
     /// Whether the row, and every row it owns or links, kept its values for a batch.
     pub(crate) fn is_batchable(&self) -> bool {
+        // Rows with composite keys are written one by one
         self.owned.is_some()
             && self.batchable
+            && mabat_core::column_count(self.shape.key_column) == 1
             && self.collections.iter().flat_map(|(_, rows)| rows).all(RowWrite::is_batchable)
             && self.links.iter().flat_map(|(_, rows)| rows).all(RowWrite::is_batchable)
             && self.variants.iter().filter_map(|(_, _, row)| row.as_ref()).all(RowWrite::is_batchable)
@@ -678,6 +685,33 @@ impl<T> KeyFallback<T> for &KeyProbe<T> {
     }
 }
 
+/// Write the columns of a key or a foreign key, one or several separated by commas, as the
+/// values of `key`. A column the row already writes, as a field of a child that holds a column
+/// of its parent's key does, keeps the value of the field.
+fn push_key<B: Backend>(
+    columns: &mut Vec<(String, ColumnValue)>,
+    args: &mut B::Arguments,
+    names: &str,
+    key: &Key,
+) -> Result<(), sqlx::error::BoxDynError> {
+    for (name, part) in mabat_core::columns(names).zip(key.parts()) {
+        if columns.iter().any(|(column, _)| column == name) {
+            continue;
+        }
+        B::add_key(args, part)?;
+        columns.push((name.to_string(), ColumnValue::Bound));
+    }
+    Ok(())
+}
+
+/// The key of a value with a composite key, from the values of its key fields: `None` if one of
+/// them is not a key.
+#[doc(hidden)]
+pub fn composite_key<const N: usize>(parts: [Option<Key>; N]) -> Option<Key> {
+    let parts: Option<Vec<Key>> = parts.into_iter().collect();
+    parts.map(|parts| Key::Composite(parts.into()))
+}
+
 /// The key of the parent of a row of an owned collection, and the position of the row in an
 /// ordered list.
 pub(crate) struct Parent {
@@ -727,8 +761,7 @@ where
             Some(key) => key,
             None if generated && mode == Mode::Upsert => {
                 if let Some(parent) = &parent {
-                    B::add_key(&mut args, &parent.key).map_err(encode)?;
-                    columns.push((parent.fk.to_string(), ColumnValue::Bound));
+                    push_key::<B>(&mut columns, &mut args, parent.fk, &parent.key).map_err(encode)?;
                     if let Some((column, index)) = parent.index {
                         B::add_key(&mut args, &Key::Int(index)).map_err(encode)?;
                         columns.push((column.to_string(), ColumnValue::Bound));
@@ -767,8 +800,7 @@ where
             _ if inserted => {}
             Mode::Upsert => {
                 if let Some(parent) = &parent {
-                    B::add_key(&mut args, &parent.key).map_err(encode)?;
-                    columns.push((parent.fk.to_string(), ColumnValue::Bound));
+                    push_key::<B>(&mut columns, &mut args, parent.fk, &parent.key).map_err(encode)?;
                     if let Some((column, index)) = parent.index {
                         B::add_key(&mut args, &Key::Int(index)).map_err(encode)?;
                         columns.push((column.to_string(), ColumnValue::Bound));
@@ -860,8 +892,8 @@ where
             }
             if let Some(mut variant_row) = variant_row {
                 let table = variant_row.shape;
-                B::add_key(&mut variant_row.args, &key).map_err(encode)?;
-                variant_row.columns.push((table.key_column.to_string(), ColumnValue::Bound));
+                push_key::<B>(&mut variant_row.columns, &mut variant_row.args, table.key_column, &key)
+                    .map_err(encode)?;
                 variant_row.key = Some(key.clone());
                 variant_row.mode = Mode::Upsert;
                 save_row::<B>(&mut *conn, variant_row, None).await?;
@@ -925,10 +957,8 @@ where
             for (position, link) in links.into_iter().enumerate() {
                 let RowWrite { key: target, mut columns, mut args, .. } = link;
                 let target = target.ok_or_else(|| encode("a linked value has no key".into()))?;
-                B::add_key(&mut args, &key).map_err(encode)?;
-                columns.push((child.fk.to_string(), ColumnValue::Bound));
-                B::add_key(&mut args, &target).map_err(encode)?;
-                columns.push((through.target.to_string(), ColumnValue::Bound));
+                push_key::<B>(&mut columns, &mut args, child.fk, &key).map_err(encode)?;
+                push_key::<B>(&mut columns, &mut args, through.target, &target).map_err(encode)?;
                 if let Some(column) = child.index {
                     B::add_key(&mut args, &Key::Int(position as i64)).map_err(encode)?;
                     columns.push((column.to_string(), ColumnValue::Bound));
@@ -956,13 +986,21 @@ pub(crate) async fn select_keys<B: Backend>(
         let mut args = B::Arguments::default();
         B::add_keys(&mut args, &keys).map_err(|e| Error::Write { view: shape.name, message: e.to_string() })?;
         let rows = B::fetch_args(&mut *conn, sql.clone(), args).await.map_err(|e| query_error(shape, &sql, e))?;
+        // The columns of the key, in the order they are selected
+        let parts = mabat_core::column_count(select);
         for row in &rows {
-            let kind = B::key_kind(B::column_type(row, 0)).ok_or_else(|| Error::Write {
-                view: shape.name,
-                message: format!("the key column `{select}` cannot hold keys"),
-            })?;
-            if let Some(key) = B::read_key(row, 0, kind).map_err(|e| query_error(shape, &sql, e))? {
-                found.push(key);
+            let mut key = Vec::with_capacity(parts);
+            for ordinal in 0..parts {
+                let kind = B::key_kind(B::column_type(row, ordinal)).ok_or_else(|| Error::Write {
+                    view: shape.name,
+                    message: format!("the key column `{select}` cannot hold keys"),
+                })?;
+                key.extend(B::read_key(row, ordinal, kind).map_err(|e| query_error(shape, &sql, e))?);
+            }
+            match key.len() {
+                1 if parts == 1 => found.extend(key),
+                len if len == parts => found.push(Key::Composite(key.into())),
+                _ => {}
             }
         }
     }

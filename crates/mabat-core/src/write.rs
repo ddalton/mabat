@@ -17,6 +17,21 @@ pub enum ColumnValue {
     Literal(String),
 }
 
+/// The columns of a key, one or several separated by commas, quoted: `"order_id", "line_no"`.
+fn key_list(dialect: Dialect, key: &str) -> String {
+    key_columns(dialect, key).join(", ")
+}
+
+/// The columns of a key, quoted.
+fn key_columns(dialect: Dialect, key: &str) -> Vec<String> {
+    crate::columns(key).map(|column| dialect.quote(column)).collect()
+}
+
+/// Whether `name` is a column of the key.
+fn in_key(key: &str, name: &str) -> bool {
+    crate::columns(key).any(|column| column == name)
+}
+
 /// The values of the columns, with placeholders numbered from 1 on PostgreSQL.
 fn values(dialect: Dialect, columns: &[(String, ColumnValue)]) -> String {
     value_list(dialect, columns).join(", ")
@@ -68,20 +83,20 @@ pub fn insert_rows(dialect: Dialect, table: &str, names: &[String], rows: &[Vec<
 pub fn upsert_rows(dialect: Dialect, table: &str, key: &str, names: &[String], rows: &[Vec<ColumnValue>]) -> String {
     let q = |ident: &str| dialect.quote(ident);
     let mut sql = insert_rows(dialect, table, names, rows);
-    let others: Vec<&String> = names.iter().filter(|name| *name != key).collect();
+    let others: Vec<&String> = names.iter().filter(|name| !in_key(key, name)).collect();
     match dialect {
         Dialect::Postgres | Dialect::Sqlite => {
             let excluded = if dialect == Dialect::Postgres { "EXCLUDED" } else { "excluded" };
             if others.is_empty() {
-                let _ = write!(sql, " ON CONFLICT ({}) DO NOTHING", q(key));
+                let _ = write!(sql, " ON CONFLICT ({}) DO NOTHING", key_list(dialect, key));
             } else {
                 let set: Vec<String> = others.iter().map(|name| format!("{0} = {excluded}.{0}", q(name))).collect();
-                let _ = write!(sql, " ON CONFLICT ({}) DO UPDATE SET {}", q(key), set.join(", "));
+                let _ = write!(sql, " ON CONFLICT ({}) DO UPDATE SET {}", key_list(dialect, key), set.join(", "));
             }
         }
         Dialect::MySql => {
             let set: Vec<String> = if others.is_empty() {
-                vec![format!("{0} = {0}", q(key))]
+                vec![format!("{0} = {0}", key_columns(dialect, key)[0])]
             } else {
                 others.iter().map(|name| format!("{0} = {1}.{0}", q(name), q("new"))).collect()
             };
@@ -218,20 +233,20 @@ pub fn upsert(dialect: Dialect, table: &str, key: &str, columns: &[(String, Colu
         names.join(", "),
         values(dialect, columns)
     );
-    let others: Vec<&String> = columns.iter().map(|(name, _)| name).filter(|name| *name != key).collect();
+    let others: Vec<&String> = columns.iter().map(|(name, _)| name).filter(|name| !in_key(key, name)).collect();
     match dialect {
         Dialect::Postgres | Dialect::Sqlite => {
             let excluded = if dialect == Dialect::Postgres { "EXCLUDED" } else { "excluded" };
             if others.is_empty() {
-                let _ = write!(sql, " ON CONFLICT ({}) DO NOTHING", q(key));
+                let _ = write!(sql, " ON CONFLICT ({}) DO NOTHING", key_list(dialect, key));
             } else {
                 let set: Vec<String> = others.iter().map(|name| format!("{0} = {excluded}.{0}", q(name))).collect();
-                let _ = write!(sql, " ON CONFLICT ({}) DO UPDATE SET {}", q(key), set.join(", "));
+                let _ = write!(sql, " ON CONFLICT ({}) DO UPDATE SET {}", key_list(dialect, key), set.join(", "));
             }
         }
         Dialect::MySql => {
             let set: Vec<String> = if others.is_empty() {
-                vec![format!("{0} = {0}", q(key))]
+                vec![format!("{0} = {0}", key_columns(dialect, key)[0])]
             } else {
                 others.iter().map(|name| format!("{0} = {1}.{0}", q(name), q("new"))).collect()
             };
@@ -258,15 +273,17 @@ pub fn update(
         set.push(format!("{0} = {0} + 1", q(version)));
     }
     let bound = columns.iter().filter(|(_, value)| *value == ColumnValue::Bound).count();
-    let mut sql = format!(
-        "UPDATE {} SET {} WHERE {} = {}",
-        dialect.quote_table(table),
-        set.join(", "),
-        q(key),
-        dialect.placeholder(bound + 1)
-    );
+    // The key, a value for each of its columns, is bound after the columns
+    let key = key_columns(dialect, key);
+    let by_key: Vec<String> = key
+        .iter()
+        .enumerate()
+        .map(|(i, column)| format!("{column} = {}", dialect.placeholder(bound + 1 + i)))
+        .collect();
+    let mut sql =
+        format!("UPDATE {} SET {} WHERE {}", dialect.quote_table(table), set.join(", "), by_key.join(" AND "));
     if let Some(version) = version {
-        let _ = write!(sql, " AND {} = {}", q(version), dialect.placeholder(bound + 2));
+        let _ = write!(sql, " AND {} = {}", q(version), dialect.placeholder(bound + key.len() + 1));
     }
     sql
 }
@@ -279,13 +296,13 @@ pub fn insert_if_absent(dialect: Dialect, table: &str, key: &str, columns: &[(St
     let names: Vec<String> = columns.iter().map(|(name, _)| q(name)).collect();
     match dialect {
         Dialect::Postgres | Dialect::Sqlite => {
-            format!("{} ON CONFLICT ({}) DO NOTHING", insert(dialect, table, columns), q(key))
+            format!("{} ON CONFLICT ({}) DO NOTHING", insert(dialect, table, columns), key_list(dialect, key))
         }
         Dialect::MySql => format!(
-            "INSERT INTO {table} ({}) SELECT {} FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM {table} WHERE {} = ?)",
+            "INSERT INTO {table} ({}) SELECT {} FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM {table} WHERE {})",
             names.join(", "),
             values(dialect, columns),
-            q(key),
+            key_columns(dialect, key).iter().map(|column| format!("{column} = ?")).collect::<Vec<_>>().join(" AND "),
             table = dialect.quote_table(table),
         ),
     }
@@ -308,12 +325,12 @@ pub fn insert_generated(dialect: Dialect, table: &str, key: &str, columns: &[(St
 
 /// Set `column` to NULL in the rows whose `key` is one of `keys` keys.
 pub fn set_null_by(dialect: Dialect, table: &str, column: &str, key: &str, keys: usize) -> String {
-    let q = |ident: &str| dialect.quote(ident);
+    let set: Vec<String> = key_columns(dialect, column).iter().map(|column| format!("{column} = NULL")).collect();
     format!(
-        "UPDATE {} SET {} = NULL WHERE {}",
+        "UPDATE {} SET {} WHERE {}",
         dialect.quote_table(table),
-        q(column),
-        dialect.keys_condition(&q(key), keys)
+        set.join(", "),
+        dialect.key_condition(&key_columns(dialect, key), keys)
     )
 }
 
@@ -325,19 +342,21 @@ pub fn insert(dialect: Dialect, table: &str, columns: &[(String, ColumnValue)]) 
 
 /// The `select` column of the rows whose `column` is one of `keys` keys.
 pub fn select_by(dialect: Dialect, table: &str, select: &str, column: &str, keys: usize) -> String {
-    let q = |ident: &str| dialect.quote(ident);
     format!(
         "SELECT {} FROM {} WHERE {}",
-        q(select),
+        key_list(dialect, select),
         dialect.quote_table(table),
-        dialect.keys_condition(&q(column), keys)
+        dialect.key_condition(&key_columns(dialect, column), keys)
     )
 }
 
 /// Delete the rows whose `column` is one of `keys` keys.
 pub fn delete_by(dialect: Dialect, table: &str, column: &str, keys: usize) -> String {
-    let q = |ident: &str| dialect.quote(ident);
-    format!("DELETE FROM {} WHERE {}", dialect.quote_table(table), dialect.keys_condition(&q(column), keys))
+    format!(
+        "DELETE FROM {} WHERE {}",
+        dialect.quote_table(table),
+        dialect.key_condition(&key_columns(dialect, column), keys)
+    )
 }
 
 #[cfg(test)]
@@ -421,6 +440,44 @@ mod tests {
         assert_eq!(
             insert(Dialect::MySql, "film_actor", &link),
             "INSERT INTO `film_actor` (`film_id`, `actor_id`) VALUES (?, ?)"
+        );
+    }
+
+    #[test]
+    fn composite_keys() {
+        let key = "order_id, line_no";
+        let row = vec![
+            ("order_id".to_string(), ColumnValue::Bound),
+            ("line_no".to_string(), ColumnValue::Bound),
+            ("product".to_string(), ColumnValue::Bound),
+        ];
+        assert_eq!(
+            upsert(Dialect::Postgres, "order_line", key, &row),
+            "INSERT INTO \"order_line\" (\"order_id\", \"line_no\", \"product\") VALUES ($1, $2, $3) \
+             ON CONFLICT (\"order_id\", \"line_no\") DO UPDATE SET \"product\" = EXCLUDED.\"product\""
+        );
+        let changed = vec![("product".to_string(), ColumnValue::Bound)];
+        assert_eq!(
+            update(Dialect::Postgres, "order_line", key, &changed, Some("version")),
+            "UPDATE \"order_line\" SET \"product\" = $1, \"version\" = \"version\" + 1 \
+             WHERE \"order_id\" = $2 AND \"line_no\" = $3 AND \"version\" = $4"
+        );
+        assert!(
+            insert_if_absent(Dialect::MySql, "order_line", key, &row)
+                .ends_with("WHERE `order_id` = ? AND `line_no` = ?)")
+        );
+        assert_eq!(
+            select_by(Dialect::MySql, "allocation", "order_id, line_no, seq", key, 2),
+            "SELECT `order_id`, `line_no`, `seq` FROM `allocation` WHERE (`order_id`, `line_no`) IN ((?, ?), (?, ?))"
+        );
+        assert_eq!(
+            delete_by(Dialect::Sqlite, "order_line", key, 1),
+            "DELETE FROM \"order_line\" WHERE (\"order_id\", \"line_no\") IN (VALUES (?, ?))"
+        );
+        assert_eq!(
+            delete_by(Dialect::Postgres, "order_line", key, 1),
+            "DELETE FROM \"order_line\" WHERE \"order_id\" = ANY($1) AND \"line_no\" = ANY($2) AND \
+             (\"order_id\", \"line_no\") IN (SELECT * FROM unnest($1, $2))"
         );
     }
 

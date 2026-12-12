@@ -58,6 +58,10 @@ shadow = true
 - A query that [joins a reference](../views/#fields) selects its columns under the field's path: `owner.name`,
   and its key as `owner.id` ([MPA-PLAN-6](../../spec/mpa/#mpa-plan-6)). The collections and references of the
   joined view are queries of their own, overridden by their names, such as `owner.tasks`.
+- With a [composite key](../views/#composite-keys), the key columns are `$key.0`, `$key.1`, … unless fields hold
+  them, a collection's parent key is `$parent.0`, `$parent.1`, …, and the keys arrive as rows: `(a, b) IN (:keys)`
+  on MySQL and SQLite, and on PostgreSQL an array per column,
+  `(a, b) IN (SELECT * FROM unnest($1::int8[], $2::int4[]))` ([MPA-PLAN-7](../../spec/mpa/#mpa-plan-7)).
 - `mabat::scaffold::<TaskView, sqlx::Postgres>()` returns a file with the generated SQL of every query, as a
   starting point.
 

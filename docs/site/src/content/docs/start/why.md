@@ -30,8 +30,6 @@ Mabat is not an ORM in the Hibernate sense, and not a query builder. It sits bet
 - Ad-hoc analytical queries: write them with SQLx directly; Mabat composes with it on the same connection.
 - Schema management: Mabat reads existing tables and does not generate or migrate schemas
   ([MPA-NOT-9](../../spec/mpa/#mpa-not-9)).
-- Tables whose key has several columns: a view has one key column
-  ([MPA-NOT-11](../../spec/mpa/#mpa-not-11)).
 
 An application that already uses Diesel or SeaORM does not have to choose:
 [Alongside Diesel or SeaORM](../with-an-orm/) shows where Mabat takes over and what stays.

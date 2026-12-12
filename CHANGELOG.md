@@ -8,6 +8,16 @@ All notable changes to Mabat are listed here. The format follows
 
 ### Added
 
+- **Composite keys.** `#[view(key = "order_id, line_no")]` names the columns of a key of several columns, and
+  `child(fk = "order_id, line_no")`, `to_one(fk = "order_id, line_no")` and the `fk` and `target` of a link
+  table reference it by as many columns. `by_key((7, 2))` takes a tuple of the types of the key fields, or a
+  struct of the key embedded with `#[view(embed, key)]`; `Key::Composite` is the key of any kind. Loads match
+  keys as rows: on PostgreSQL an array per key column unnested into rows, so a statement serves any number of
+  keys, and on MySQL and SQLite rows of parameters. Joins, nested arguments, streams, JSON, GraphQL (an argument
+  per key column), overrides (`$key.0`, `$parent.0`, `(a, b) IN (:keys)`), the checks, schema snapshots, `save`,
+  `save_changes` and `delete` support them. Not supported: a composite key the database generates,
+  `recursive = "cte"`, and saving such entities in a graph; `save_all` saves them one by one.
+
 - **Typed filter columns.** `Load::filter_by(|task| task.status.eq("open") & task.priority.ge(3))` builds a
   condition from the view's own columns, which the derive generates (`View::Columns`, `View::columns()`): a
   column the view does not have, and a value of another type than the column's, are compile errors.
@@ -37,6 +47,13 @@ All notable changes to Mabat are listed here. The format follows
   the traits remain, as bounds for code generic over views.
 - **The manifest is format 4**: a query below a joined reference records the reference it is linked by. Write
   the manifest again; manifests of earlier formats are still read.
+- **Breaking, for code that renders SQL from a plan:** `RootOptions::first_param` and `first_filter_param` take
+  the number of key columns, and `mabat_core::sql::expand_keys` and `expand_params` take it after the number of
+  keys. `ViewShape::key_column`, `Child::fk`, `Through::fk` and `target`, and the `fk` of a reference may hold
+  several column names separated by commas (`mabat_core::columns` splits them), and `QueryPlan::key_alias`
+  the aliases of a composite key.
+- A child view that has a field for the foreign key column of its parent is now saved with the field's value.
+  Before, the statement named the column twice.
 - A `join` reference that leads back to itself now fails to plan with `PlanError::UnsupportedJoin`. Before, it
   overflowed the stack.
 

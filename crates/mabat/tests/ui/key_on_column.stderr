@@ -1,0 +1,5 @@
+error: `key` marks an `embed` field whose struct holds the columns of the view's key; a column that is the key needs no attribute
+ --> tests/ui/key_on_column.rs:7:5
+  |
+7 |     order_id: i64,
+  |     ^^^^^^^^

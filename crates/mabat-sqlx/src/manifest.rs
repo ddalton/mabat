@@ -98,7 +98,12 @@ fn add_query<B: Backend>(
                 let column = alias.strip_prefix(prefix).and_then(|a| view.description.column_type(a));
                 Some((view.plan.shape.table, column))
             });
-            let (role, column) = match (alias.as_str(), &of_join) {
+            // The columns of a composite key are `$key.0`, `$key.1`, …, and of its parent's
+            let system = [KEY_ALIAS, PARENT_ALIAS].into_iter().find(|system| {
+                let part = alias.strip_prefix(system).and_then(|rest| rest.strip_prefix('.'));
+                part.is_some_and(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+            });
+            let (role, column) = match (system.unwrap_or(alias.as_str()), &of_join) {
                 (_, Some((_, column))) => (Role::Field, *column),
                 (KEY_ALIAS, _) => (Role::Key, None),
                 (PARENT_ALIAS, _) => (Role::Parent, None),

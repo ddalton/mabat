@@ -164,6 +164,11 @@ pub(crate) fn entity_id(view: &str, key: &Key) -> String {
         Key::Int(key) => format!("{view}:{key}"),
         Key::Text(key) => format!("{view}:{key}"),
         Key::Uuid(key) => format!("{view}:{key}"),
+        // The values of the columns of the key: `OrderLine:7/2`
+        Key::Composite(parts) => {
+            let parts: Vec<String> = parts.iter().map(|part| entity_id("", part)[1..].to_string()).collect();
+            format!("{view}:{}", parts.join("/"))
+        }
     }
 }
 
