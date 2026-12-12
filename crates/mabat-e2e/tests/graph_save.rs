@@ -134,7 +134,7 @@ async fn load_team<C: Conn>(conn: &mut C, id: i64) -> Graph<Team>
 where
     Team: mabat::ViewDecoder<C::Backend>,
 {
-    mabat::load::<Team>().by_key(id).graph(conn).await.unwrap()
+    mabat::load_generated::<Team>().by_key(id).graph(conn).await.unwrap()
 }
 
 async fn teams<C: Conn>(conn: &mut C)
@@ -205,7 +205,7 @@ async fn task_rows<C: Conn>(conn: &mut C) -> Vec<(String, Option<i64>, Option<i3
 where
     TaskRow: mabat::ViewDecoder<C::Backend>,
 {
-    let rows = mabat::load::<TaskRow>().order_by("id").all(conn).await.unwrap();
+    let rows = mabat::load_generated::<TaskRow>().order_by("id").all(conn).await.unwrap();
     rows.into_iter().map(|r| (r.title, r.project_id, r.position)).collect()
 }
 
@@ -237,7 +237,7 @@ where
     );
 
     // Moved to another project, and removed: the removed task is unlinked, not deleted
-    let mut g = mabat::load::<Project>().order_by("id").graph(conn).await.unwrap();
+    let mut g = mabat::load_generated::<Project>().order_by("id").graph(conn).await.unwrap();
     let refs = g.root_refs().to_vec();
     let tasks = g.get(refs[0]).tasks.clone();
     g.get_mut(refs[0]).tasks = vec![tasks[2]];
@@ -251,7 +251,7 @@ where
             ("Ship".to_string(), p(alpha_id), Some(0)),
         ]
     );
-    let g = mabat::load::<Project>().by_key(beta_id).graph(conn).await.unwrap();
+    let g = mabat::load_generated::<Project>().by_key(beta_id).graph(conn).await.unwrap();
     let titles: Vec<&str> = g.root().unwrap().tasks.iter().map(|&t| g.get(t).title.as_str()).collect();
     assert_eq!(titles, ["Build"]);
 }
@@ -277,7 +277,7 @@ async fn employee_name<C: Conn>(conn: &mut C, id: i64) -> String
 where
     EmployeeName: mabat::ViewDecoder<C::Backend>,
 {
-    mabat::load::<EmployeeName>().by_key(id).one(conn).await.unwrap().name
+    mabat::load_generated::<EmployeeName>().by_key(id).one(conn).await.unwrap().name
 }
 
 async fn changes<C: Conn>(conn: &mut C)
@@ -290,7 +290,7 @@ where
     TaskRow: mabat::ViewDecoder<C::Backend>,
     EmployeeName: mabat::ViewEncoder<C::Backend>,
 {
-    let teams = mabat::load::<Team>().order_by("id").graph(conn).await.unwrap();
+    let teams = mabat::load_generated::<Team>().order_by("id").graph(conn).await.unwrap();
     let team_id = teams.root().unwrap().id.unwrap();
 
     // A loaded graph has no changes, so nothing is written
@@ -327,7 +327,7 @@ where
     assert_eq!(alan.manager.map(|m| loaded.get(m).name.as_str()), Some("Grace"));
 
     // A changed collection by a foreign key writes its elements' rows, which are not changed
-    let mut g = mabat::load::<Project>().order_by("id").graph(conn).await.unwrap();
+    let mut g = mabat::load_generated::<Project>().order_by("id").graph(conn).await.unwrap();
     let refs = g.root_refs().to_vec();
     let tasks = g.get(refs[1]).tasks.clone();
     let before = task_rows(conn).await;

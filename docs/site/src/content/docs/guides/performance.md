@@ -18,7 +18,7 @@ on one connection:
 | | How it loads |
 | --- | --- |
 | SQLx, by hand | `WHERE id = ANY($1)`, then `WHERE task_id = ANY($1) ORDER BY position`, grouped in a `HashMap` |
-| Mabat | `mabat::load::<Task>().by_keys(keys).all(&mut conn)`, with a `child` collection |
+| Mabat | `mabat::load_generated::<Task>().by_keys(keys).all(&mut conn)`, with a `child` collection |
 | SeaORM 2.0 | `Task::find().filter(id.is_in(keys))`, then `load_many` of the subtasks ordered by position |
 | diesel-async 0.9 | `eq_any(keys)`, then `belonging_to(&tasks).order(position)` and `grouped_by` |
 

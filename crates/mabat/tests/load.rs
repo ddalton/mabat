@@ -9,7 +9,7 @@ use uuid::Uuid;
 async fn loads_a_whole_aggregate() {
     let Some(mut db) = setup("aggregate").await else { return };
 
-    let task = mabat::load::<TaskView>().by_key(id(1)).one(&mut db.conn).await.unwrap();
+    let task = mabat::load_generated::<TaskView>().by_key(id(1)).one(&mut db.conn).await.unwrap();
 
     let expected = TaskView {
         id: id(1),
@@ -60,7 +60,8 @@ async fn loads_a_whole_aggregate() {
 async fn children_are_attached_to_their_own_parent() {
     let Some(mut db) = setup("parents").await else { return };
 
-    let tasks = mabat::load::<TaskView>().by_keys([id(1), id(2)]).order_by("name").all(&mut db.conn).await.unwrap();
+    let tasks =
+        mabat::load_generated::<TaskView>().by_keys([id(1), id(2)]).order_by("name").all(&mut db.conn).await.unwrap();
 
     let summary: Vec<(String, Vec<String>)> =
         tasks.iter().map(|t| (t.name.clone(), t.children.iter().map(|c| c.name.clone()).collect())).collect();
@@ -81,7 +82,7 @@ async fn children_are_attached_to_their_own_parent() {
 async fn root_paging() {
     let Some(mut db) = setup("paging").await else { return };
 
-    let names: Vec<String> = mabat::load::<SubtaskView>()
+    let names: Vec<String> = mabat::load_generated::<SubtaskView>()
         .order_by_desc("name")
         .limit(3)
         .offset(1)
@@ -101,16 +102,16 @@ async fn root_paging() {
 async fn one_and_optional() {
     let Some(mut db) = setup("one").await else { return };
 
-    let missing = mabat::load::<TaskView>().by_key(id(99)).optional(&mut db.conn).await.unwrap();
+    let missing = mabat::load_generated::<TaskView>().by_key(id(99)).optional(&mut db.conn).await.unwrap();
     assert!(missing.is_none());
 
-    let err = mabat::load::<TaskView>().by_key(id(99)).one(&mut db.conn).await.unwrap_err();
+    let err = mabat::load_generated::<TaskView>().by_key(id(99)).one(&mut db.conn).await.unwrap_err();
     assert!(matches!(err, mabat::Error::NotFound { view: "TaskView" }), "{err}");
 
-    let err = mabat::load::<TaskView>().by_keys([id(1), id(2)]).one(&mut db.conn).await.unwrap_err();
+    let err = mabat::load_generated::<TaskView>().by_keys([id(1), id(2)]).one(&mut db.conn).await.unwrap_err();
     assert!(matches!(err, mabat::Error::TooManyRows { view: "TaskView", count: 2 }), "{err}");
 
-    let none = mabat::load::<TaskView>().by_keys(Vec::<Uuid>::new()).all(&mut db.conn).await.unwrap();
+    let none = mabat::load_generated::<TaskView>().by_keys(Vec::<Uuid>::new()).all(&mut db.conn).await.unwrap();
     assert!(none.is_empty());
 
     db.drop().await;
@@ -121,7 +122,7 @@ async fn decode_errors_name_the_path() {
     let Some(mut db) = setup("decode").await else { return };
 
     // The child task has no description
-    let err = mabat::load::<StrictTaskView>().by_key(id(0x11)).one(&mut db.conn).await.unwrap_err();
+    let err = mabat::load_generated::<StrictTaskView>().by_key(id(0x11)).one(&mut db.conn).await.unwrap_err();
     match &err {
         mabat::Error::Decode { view, path, .. } => {
             assert_eq!(*view, "StrictTaskView");
@@ -131,7 +132,7 @@ async fn decode_errors_name_the_path() {
     }
 
     // The child task has no assignee, but the view requires one
-    let err = mabat::load::<AssignedTaskView>().by_key(id(0x11)).one(&mut db.conn).await.unwrap_err();
+    let err = mabat::load_generated::<AssignedTaskView>().by_key(id(0x11)).one(&mut db.conn).await.unwrap_err();
     match &err {
         mabat::Error::MissingReference { view, path } => {
             assert_eq!(*view, "AssignedTaskView");
@@ -148,7 +149,7 @@ async fn query_errors_include_the_sql() {
     let Some(mut db) = setup("query_error").await else { return };
     db.execute("ALTER TABLE task_note RENAME COLUMN body TO text").await;
 
-    let err = mabat::load::<TaskView>().by_key(id(1)).one(&mut db.conn).await.unwrap_err();
+    let err = mabat::load_generated::<TaskView>().by_key(id(1)).one(&mut db.conn).await.unwrap_err();
     match &err {
         mabat::Error::Query { view, path, sql, .. } => {
             assert_eq!(*view, "NoteView");
@@ -174,11 +175,11 @@ async fn sees_uncommitted_changes_of_the_transaction() {
         .execute(&mut *tx)
         .await
         .unwrap();
-    let task = mabat::load::<TaskView>().by_key(id(1)).one(&mut tx).await.unwrap();
+    let task = mabat::load_generated::<TaskView>().by_key(id(1)).one(&mut tx).await.unwrap();
     assert_eq!(task.children.last().map(|c| c.name.as_str()), Some("Late addition"));
     tx.rollback().await.unwrap();
 
-    let task = mabat::load::<TaskView>().by_key(id(1)).one(&mut db.conn).await.unwrap();
+    let task = mabat::load_generated::<TaskView>().by_key(id(1)).one(&mut db.conn).await.unwrap();
     assert_eq!(task.children.len(), 3);
 
     db.drop().await;

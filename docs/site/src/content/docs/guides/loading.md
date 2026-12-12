@@ -3,13 +3,13 @@ title: Loading
 description: Keys, filters, ordering, paging, counting, nested collection arguments and the terminals of a load.
 ---
 
-`mabat::load::<T>()` starts a load of the generated queries; `Mabat::load::<T>()` does the same with a registry's
+`mabat::load_generated::<T>()` starts a load of the generated queries; `Mabat::load::<T>()` does the same with a registry's
 [overrides](../overrides/) ([MPA-LOAD-1](../../spec/mpa/#mpa-load-1)).
 
 ```rust
 use mabat::filter::col;
 
-let page = mabat::load::<TaskView>()
+let page = mabat::load_generated::<TaskView>()
     .filter(col("status").eq("open") & col("assignee_id").is_in([1_i64, 2, 3]))
     .order_by("name")
     .limit(20)
@@ -46,7 +46,7 @@ time; elsewhere they are read at once. It yields the same values as `all`, in th
 ```rust
 use futures_util::TryStreamExt;
 
-let mut tasks = mabat::load::<TaskView>().order_by("id").batch_size(500).stream(&mut conn);
+let mut tasks = mabat::load_generated::<TaskView>().order_by("id").batch_size(500).stream(&mut conn);
 while let Some(task) = tasks.try_next().await? {
     export(&task)?;
 }
@@ -89,7 +89,7 @@ struct TaskRow { id: i64, name: String }
 let open = mabat.load::<TaskRow>().filter(col("status").eq("open")).all(&mut conn).await?;
 ```
 
-`mabat::load`, which never runs an override, accepts any column of the table.
+`mabat::load_generated`, which never runs an override, accepts any column of the table.
 
 ## Ordering and paging
 
@@ -105,7 +105,7 @@ collection's one query ([MPA-LOAD-9](../../spec/mpa/#mpa-load-9)):
 use mabat::Nested;
 
 // Every task with its three most recent open subtasks
-let tasks = mabat::load::<TaskView>()
+let tasks = mabat::load_generated::<TaskView>()
     .nested("children", Nested::new().filter(col("done").eq(false)).order_by_desc("created_at").limit(3))
     .nested("children.notes", Nested::new().limit(1))
     .all(&mut conn)
@@ -134,7 +134,7 @@ struct TopCustomer {
     period: Vec<InvoiceDate>,              // loaded as usual, by the keys the SQL selects
 }
 
-let top = mabat::load::<TopCustomer>()
+let top = mabat::load_generated::<TopCustomer>()
     .sql(r#"SELECT c.customer_id AS "customer_id", c.last_name AS "last_name", count(*) AS "invoices"
             FROM customer c JOIN invoice i ON i.customer_id = c.customer_id
             WHERE i.invoice_date >= :from AND i.invoice_date < :to

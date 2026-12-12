@@ -77,8 +77,8 @@ import { Steps, Tabs, TabItem, Aside } from '@astrojs/starlight/components';
    use mabat::filter::col;
 
    let mut conn = sqlx::PgConnection::connect(&url).await?;
-   let task = mabat::load::<TaskView>().by_key(1_i64).one(&mut conn).await?;
-   let open = mabat::load::<TaskView>()
+   let task = mabat::load_generated::<TaskView>().by_key(1_i64).one(&mut conn).await?;
+   let open = mabat::load_generated::<TaskView>()
        .filter(col("status").eq("open"))
        .order_by("name")
        .limit(20)

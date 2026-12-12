@@ -20,7 +20,7 @@ let mabat = Mabat::builder()
 let task = mabat.load::<TaskView>().by_key(id).one(&mut tx).await?;
 ```
 
-Load through the registry everywhere in an application that has one: the free function `mabat::load` runs the
+Load through the registry everywhere in an application that has one: the free function `mabat::load_generated` runs the
 generated queries only, so a load started with it ignores the override files, with no error.
 
 ## Override files

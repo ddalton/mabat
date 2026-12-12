@@ -191,7 +191,7 @@ pub struct TaskSummary {
 
 ### 5.2 Loading
 
-> **M1:** loading is the free function `mabat::load::<T>()`, with `by_key`, `by_keys`, `order_by`,
+> **M1:** loading is the free function `mabat::load_generated::<T>()`, with `by_key`, `by_keys`, `order_by`,
 > `order_by_desc`, `limit` and `offset`, run with `all`, `one` or `optional` on a `&mut PgConnection`.
 >
 > **Filters:** filters use a small API of Mabat's own, `mabat::filter`, not SeaQuery.
@@ -212,7 +212,7 @@ pub struct TaskSummary {
 >
 > **M3:** the registry takes no pool. `build(&mut conn)` checks the views on the connection it is given and
 > returns an immutable `Mabat`; every load still takes its own connection or transaction. The free function
-> `mabat::load` remains for loading with the generated queries only.
+> `mabat::load_generated` remains for loading with the generated queries only.
 
 ```rust
 let mabat = Mabat::builder()

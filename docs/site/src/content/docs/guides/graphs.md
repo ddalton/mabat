@@ -32,7 +32,7 @@ pub struct Employee {
     pub team: Ref<Team>,
 }
 
-let graph = mabat::load::<Employee>().by_key(id).graph(&mut conn).await?;
+let graph = mabat::load_generated::<Employee>().by_key(id).graph(&mut conn).await?;
 let me = graph.root().unwrap();
 for colleague in me.manager(&graph).unwrap().reports(&graph) {
     println!("{} in {}", colleague.name, colleague.team(&graph).name);
@@ -54,7 +54,7 @@ first reached from the roots; everywhere else it is a `$ref` to that id, so cycl
 are:
 
 ```rust
-let json = mabat::load::<Employee>().by_key(3).graph_json(&mut conn).await?;
+let json = mabat::load_generated::<Employee>().by_key(3).graph_json(&mut conn).await?;
 ```
 
 ```json
@@ -104,7 +104,7 @@ changed. `mabat::save_graph_changes` writes only those, in the same order and wi
 ([MPA-WRITE-20](../../spec/mpa/#mpa-write-20)):
 
 ```rust
-let mut graph = mabat::load::<Employee>().by_key(id).graph(&mut tx).await?;
+let mut graph = mabat::load_generated::<Employee>().by_key(id).graph(&mut tx).await?;
 let ada = graph.root_refs()[0];
 graph.get_mut(ada).name = "Ada L.".into();
 assert!(graph.is_changed(ada));

@@ -28,7 +28,7 @@ same time, each on a connection held for that query only ([MPA-LOAD-11](../../sp
 ```rust
 // PostgreSQL: every query sees one snapshot, exported by the first connection and imported by the others
 let mut pooled = mabat::Pooled::snapshot(&pool, 4);
-let boards = mabat::load::<BoardView>().all(&mut pooled).await?;
+let boards = mabat::load_generated::<BoardView>().all(&mut pooled).await?;
 
 // Any database: each query sees what is committed when it runs
 let mut pooled = mabat::Pooled::read_committed(&pool, 4);

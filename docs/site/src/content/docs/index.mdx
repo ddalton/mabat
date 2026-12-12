@@ -37,7 +37,7 @@ struct TaskView {
     children: Vec<SubtaskView>,                   // one batched query for every task's subtasks
 }
 
-let tasks = mabat::load::<TaskView>().filter(col("status").eq("open")).all(&mut conn).await?;
+let tasks = mabat::load_generated::<TaskView>().filter(col("status").eq("open")).all(&mut conn).await?;
 ```
 
 <CardGrid>

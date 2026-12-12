@@ -76,7 +76,7 @@ impl<T: View> Load<T, crate::Typed> {
     ///
     /// ```ignore
     /// use futures_util::TryStreamExt;
-    /// let mut tasks = mabat::load::<TaskView>().order_by("id").batch_size(500).stream(&mut conn);
+    /// let mut tasks = mabat::load_generated::<TaskView>().order_by("id").batch_size(500).stream(&mut conn);
     /// while let Some(task) = tasks.try_next().await? {
     ///     export(task)?;
     /// }

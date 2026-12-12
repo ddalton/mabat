@@ -197,7 +197,7 @@ where
             Box::pin(async move {
                 let mut load = match &registry {
                     Some(mabat) => mabat.load::<T>(),
-                    None => mabat::load::<T>(),
+                    None => mabat::load_generated::<T>(),
                 };
                 if !request.keys.is_empty() {
                     load = load.by_keys(request.keys);

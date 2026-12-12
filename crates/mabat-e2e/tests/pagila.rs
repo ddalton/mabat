@@ -26,7 +26,7 @@ async fn films_match_independent_sql() {
     let Some(mut conn) = pagila().await else { return };
 
     let start = Instant::now();
-    let films = mabat::load::<FilmView>().order_by("film_id").all(&mut conn).await.unwrap();
+    let films = mabat::load_generated::<FilmView>().order_by("film_id").all(&mut conn).await.unwrap();
     eprintln!("loaded {} films with actors and categories in {:?}", films.len(), start.elapsed());
 
     let expected = sqlx::query(
@@ -70,7 +70,7 @@ async fn filters_on_enums_domains_and_money() {
     let Some(mut conn) = pagila().await else { return };
 
     // The rating tag is decoded from the PostgreSQL enum
-    let films = mabat::load::<FilmView>().all(&mut conn).await.unwrap();
+    let films = mabat::load_generated::<FilmView>().all(&mut conn).await.unwrap();
     let mut by_rating: BTreeMap<&str, i64> = BTreeMap::new();
     for film in &films {
         *by_rating.entry(film.rating.as_str()).or_default() += 1;
@@ -99,11 +99,11 @@ async fn filters_on_enums_domains_and_money() {
         ),
     ];
     for (condition, sql) in cases {
-        let n = mabat::load::<FilmView>().filter(condition).count(&mut conn).await.unwrap();
+        let n = mabat::load_generated::<FilmView>().filter(condition).count(&mut conn).await.unwrap();
         assert_eq!(n, count(&mut conn, &format!("SELECT count(*) FROM film WHERE {sql}")).await, "{sql}");
     }
 
-    let longest: Vec<String> = mabat::load::<FilmTitle>()
+    let longest: Vec<String> = mabat::load_generated::<FilmTitle>()
         .order_by_desc("length")
         .order_by("title")
         .limit(3)
@@ -125,7 +125,7 @@ async fn customers_with_rentals_and_partitioned_payments() {
     let Some(mut conn) = pagila().await else { return };
 
     let start = Instant::now();
-    let customers = mabat::load::<CustomerView>().order_by("customer_id").all(&mut conn).await.unwrap();
+    let customers = mabat::load_generated::<CustomerView>().order_by("customer_id").all(&mut conn).await.unwrap();
     let rentals: usize = customers.iter().map(|c| c.rentals.len()).sum();
     let payments: usize = customers.iter().flat_map(|c| &c.rentals).map(|r| r.payments.len()).sum();
     eprintln!(
@@ -186,7 +186,7 @@ async fn overrides_derive_an_enum_and_call_a_stored_function() {
     let Some(mut conn) = pagila().await else { return };
 
     // An enum from the return date
-    let err = mabat::load::<RentalStatusView>().all(&mut conn).await.unwrap_err();
+    let err = mabat::load_generated::<RentalStatusView>().all(&mut conn).await.unwrap_err();
     assert!(matches!(err, Error::Query { .. }), "the schema has no status column: {err}");
     let mabat = Mabat::builder()
         .register::<RentalStatusView>()
@@ -241,7 +241,7 @@ async fn overrides_derive_an_enum_and_call_a_stored_function() {
 async fn stores_and_staff_reference_each_other() {
     let Some(mut conn) = pagila().await else { return };
 
-    let graph = mabat::load::<Store>().order_by("store_id").graph(&mut conn).await.unwrap();
+    let graph = mabat::load_generated::<Store>().order_by("store_id").graph(&mut conn).await.unwrap();
     assert_eq!(graph.count::<Store>() as i64, count(&mut conn, "SELECT count(*) FROM store").await);
     assert_eq!(graph.count::<Staff>() as i64, count(&mut conn, "SELECT count(*) FROM staff").await);
     for store in graph.roots() {
@@ -275,7 +275,7 @@ async fn films_and_actors_form_one_large_graph() {
     let Some(mut conn) = pagila().await else { return };
 
     let start = Instant::now();
-    let graph = mabat::load::<ActorNode>().by_key(1_i32).graph(&mut conn).await.unwrap();
+    let graph = mabat::load_generated::<ActorNode>().by_key(1_i32).graph(&mut conn).await.unwrap();
     eprintln!(
         "loaded a graph of {} actors and {} films in {:?}",
         graph.count::<ActorNode>(),

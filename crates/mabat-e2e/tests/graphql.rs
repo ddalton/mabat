@@ -27,7 +27,7 @@ macro_rules! check {
         let response = schema.execute(INVOICES).await;
         assert!(response.errors.is_empty(), "{:?}", response.errors);
         let data = response.data.into_json().unwrap();
-        let typed = mabat::load::<InvoiceView>()
+        let typed = mabat::load_generated::<InvoiceView>()
             .filter(col("total").gt(10.0_f64) & col("invoice_id").is_in([88_i32, 89, 201, 207, 299, 404, 409, 411]))
             .order_by_desc("total")
             .order_by("invoice_id")
@@ -56,7 +56,7 @@ macro_rules! check {
         // The reporting tree, as deep as the query asks
         let response = schema.execute("{ employee(key: 1) { title reports { title reports { employee_id } } } }").await;
         assert!(response.errors.is_empty(), "{:?}", response.errors);
-        let typed = mabat::load::<EmployeeTree>().by_key(1_i32).one(&mut *conn).await.unwrap();
+        let typed = mabat::load_generated::<EmployeeTree>().by_key(1_i32).one(&mut *conn).await.unwrap();
         let expected = json!({
             "title": typed.title,
             "reports": typed.reports.iter().map(|r| json!({
@@ -70,7 +70,7 @@ macro_rules! check {
         let response = schema.execute(r#"{ artist(key: 90) { albums { key value { tracks { name } } } } }"#).await;
         assert!(response.errors.is_empty(), "{:?}", response.errors);
         let data = response.data.into_json().unwrap();
-        let typed = mabat::load::<ArtistAlbums>().by_key(90_i32).one(&mut *conn).await.unwrap();
+        let typed = mabat::load_generated::<ArtistAlbums>().by_key(90_i32).one(&mut *conn).await.unwrap();
         let entries = data["artist"]["albums"].as_array().unwrap();
         assert_eq!(entries.len(), typed.albums.len());
         for (entry, (title, album)) in entries.iter().zip(&typed.albums) {

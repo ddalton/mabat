@@ -94,7 +94,7 @@ async fn load<C: Conn>(conn: &mut C, id: i64) -> Project
 where
     Project: mabat::ViewDecoder<C::Backend>,
 {
-    mabat::load::<Project>().by_key(id).one(conn).await.unwrap()
+    mabat::load_generated::<Project>().by_key(id).one(conn).await.unwrap()
 }
 
 async fn scenario<C: Conn>(conn: &mut C)
@@ -149,7 +149,7 @@ where
 
     // Deleted by its generated key, with what it owns
     assert!(mabat::delete::<Project, _>(id, conn).await.unwrap());
-    assert!(mabat::load::<Project>().by_key(id).optional(conn).await.unwrap().is_none());
+    assert!(mabat::load_generated::<Project>().by_key(id).optional(conn).await.unwrap().is_none());
     assert_eq!(load(conn, beta.id.unwrap()).await, beta);
 }
 

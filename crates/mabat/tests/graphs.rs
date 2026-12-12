@@ -108,7 +108,7 @@ fn by_name<'g, R>(graph: &'g Graph<R>, name: &str) -> (Ref<Employee>, &'g Employ
 async fn cycles_are_followed_both_ways() {
     let Some(mut db) = setup("graph_cycles").await else { return };
 
-    let graph = mabat::load::<Employee>().by_key(4_i64).graph(&mut db.conn).await.unwrap();
+    let graph = mabat::load_generated::<Employee>().by_key(4_i64).graph(&mut db.conn).await.unwrap();
 
     // Everything reachable from dee is loaded once
     assert_eq!(graph.count::<Employee>(), 4);
@@ -160,7 +160,7 @@ async fn cycles_are_followed_both_ways() {
 async fn graphs_of_several_roots_and_changes() {
     let Some(mut db) = setup("graph_roots").await else { return };
 
-    let mut graph = mabat::load::<Team>().order_by("name").graph(&mut db.conn).await.unwrap();
+    let mut graph = mabat::load_generated::<Team>().order_by("name").graph(&mut db.conn).await.unwrap();
     let teams: Vec<&str> = graph.roots().map(|t| t.name.as_str()).collect();
     assert_eq!(teams, ["Engineering", "Operations"]);
     assert_eq!(graph.count::<Employee>(), 4);
@@ -171,7 +171,7 @@ async fn graphs_of_several_roots_and_changes() {
     assert_eq!(graph.roots().next().unwrap().lead(&graph).name, "Ada Lovelace");
 
     // An empty load is an empty graph
-    let empty = mabat::load::<Team>().by_keys(Vec::<i64>::new()).graph(&mut db.conn).await.unwrap();
+    let empty = mabat::load_generated::<Team>().by_keys(Vec::<i64>::new()).graph(&mut db.conn).await.unwrap();
     assert!(empty.root().is_none());
 
     db.drop().await;
@@ -180,7 +180,7 @@ async fn graphs_of_several_roots_and_changes() {
 #[tokio::test]
 async fn graph_views_need_to_be_loaded_as_graphs() {
     let Some(mut db) = setup("graph_required").await else { return };
-    let err = mabat::load::<Employee>().all(&mut db.conn).await.unwrap_err();
+    let err = mabat::load_generated::<Employee>().all(&mut db.conn).await.unwrap_err();
     assert!(matches!(err, Error::GraphRequired { view: "Employee" }), "{err}");
     db.drop().await;
 }
@@ -213,8 +213,8 @@ fn references_belong_to_their_graph() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let Some((one, two)) = rt.block_on(async {
         let mut db = setup("graph_ownership").await?;
-        let one = mabat::load::<Team>().by_key(10_i64).graph(&mut db.conn).await.unwrap();
-        let two = mabat::load::<Team>().by_key(10_i64).graph(&mut db.conn).await.unwrap();
+        let one = mabat::load_generated::<Team>().by_key(10_i64).graph(&mut db.conn).await.unwrap();
+        let two = mabat::load_generated::<Team>().by_key(10_i64).graph(&mut db.conn).await.unwrap();
         db.drop().await;
         Some((one, two))
     }) else {
@@ -263,7 +263,7 @@ struct ProjectCard {
 async fn shared_values_are_allocated_once() {
     let Some(mut db) = setup("graph_shared").await else { return };
 
-    let cards = mabat::load::<EmployeeCard>().order_by("id").all(&mut db.conn).await.unwrap();
+    let cards = mabat::load_generated::<EmployeeCard>().order_by("id").all(&mut db.conn).await.unwrap();
     let [ada, bob, cy, dee] = cards.as_slice() else { panic!("{cards:?}") };
     assert!(Arc::ptr_eq(&ada.team, &bob.team));
     assert!(Arc::ptr_eq(&ada.team, &dee.team));
@@ -272,12 +272,12 @@ async fn shared_values_are_allocated_once() {
     assert_eq!(dee.manager.as_deref(), Some(&Person { name: "bob".into() }));
 
     // Shared across collections: ada is on both projects, as one value
-    let projects = mabat::load::<ProjectCard>().order_by("name").all(&mut db.conn).await.unwrap();
+    let projects = mabat::load_generated::<ProjectCard>().order_by("name").all(&mut db.conn).await.unwrap();
     assert!(Arc::ptr_eq(&projects[0].members[0], &projects[1].members[0]));
     assert_eq!(projects[0].members[0].name, "ada");
 
     // Shared values are per load
-    let again = mabat::load::<EmployeeCard>().by_key(1_i64).one(&mut db.conn).await.unwrap();
+    let again = mabat::load_generated::<EmployeeCard>().by_key(1_i64).one(&mut db.conn).await.unwrap();
     assert!(!Arc::ptr_eq(&again.team, &ada.team));
 
     db.drop().await;

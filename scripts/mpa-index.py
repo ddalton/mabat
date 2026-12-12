@@ -31,7 +31,7 @@ ids = {r["id"] for r in rules}
 
 capabilities = [
     ("typed-views", "Declare the shape of nested data with Rust structs deriving View", ["#[derive(View)]", "#[view(table, key)]"], ["MPA-CORE-1", "MPA-VIEW-1"]),
-    ("batched-loading", "Load a view with one batched query per relationship, never one per row", ["mabat::load"], ["MPA-PLAN-1"]),
+    ("batched-loading", "Load a view with one batched query per relationship, never one per row", ["mabat::load_generated"], ["MPA-PLAN-1"]),
     ("multiple-databases", "PostgreSQL, MySQL 8+ and SQLite, chosen by features and by the connection", ["features: postgres, mysql, sqlite", "#[view(databases)]"], ["MPA-DB-1", "MPA-DB-2"]),
     ("embedded-values", "Structs stored in columns of the containing view, generic or not", ["#[view(embedded)]", "#[view(embed(prefix))]", "mabat::GenericColumn"], ["MPA-VIEW-3", "MPA-VIEW-4", "MPA-VIEW-7"]),
     ("enums-with-data", "Rust enums with data, stored in columns or in a table per variant, decoded strictly", ["#[view(tag, strategy, lenient)]", "#[view(tag_value)]"], ["MPA-SUM-1", "MPA-SUM-2", "MPA-SUM-3", "MPA-SUM-4"]),
@@ -99,7 +99,7 @@ attributes = [
 ]
 
 functions = [
-    ("mabat::load::<T>()", "Start a load of the generated queries", ["MPA-LOAD-1"]),
+    ("mabat::load_generated::<T>()", "Start a load of the generated queries", ["MPA-LOAD-1"]),
     ("Load::by_key / by_keys", "Load by keys", ["MPA-LOAD-3"]),
     ("Load::filter", "Filter the root rows", ["MPA-LOAD-4"]),
     ("Load::order_by / order_by_desc / limit / offset", "Order and page the root rows", ["MPA-LOAD-6"]),

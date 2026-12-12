@@ -99,7 +99,7 @@ where
     RingLevels: ViewDecoder<C::Backend>,
 {
     // Every category above, whatever the depth, in one query for all the chains
-    let crumbs = mabat::load::<Crumb>().order_by("id").all(&mut *conn).await.unwrap();
+    let crumbs = mabat::load_generated::<Crumb>().order_by("id").all(&mut *conn).await.unwrap();
     let all: Vec<Vec<&str>> = crumbs.iter().map(names).collect();
     assert_eq!(
         all,
@@ -114,35 +114,35 @@ where
     assert_eq!(mabat::plan::<Crumb>().unwrap().query_count(), 2);
 
     // Two levels up at most: the chain ends there
-    let android = mabat::load::<Near>().by_key(4_i64).one(&mut *conn).await.unwrap();
+    let android = mabat::load_generated::<Near>().by_key(4_i64).one(&mut *conn).await.unwrap();
     assert_eq!(near_names(&android), ["Android", "Phones", "Electronics"]);
-    let phones = mabat::load::<Near>().by_key(3_i64).one(&mut *conn).await.unwrap();
+    let phones = mabat::load_generated::<Near>().by_key(3_i64).one(&mut *conn).await.unwrap();
     assert_eq!(near_names(&phones), ["Phones", "Electronics", "Home"]);
 
     // Shared: Home is decoded once, for both chains
-    let shared = mabat::load::<Shared>().by_keys([2_i64, 5]).order_by("id").all(&mut *conn).await.unwrap();
+    let shared = mabat::load_generated::<Shared>().by_keys([2_i64, 5]).order_by("id").all(&mut *conn).await.unwrap();
     let home = |s: &Shared| s.parent.clone().unwrap();
     assert!(Arc::ptr_eq(&home(&shared[0]), &home(&shared[1])));
 
     // JSON, whole or as deep as a selection asks
-    let json = mabat::load::<Crumb>().by_key(3_i64).json(&mut *conn).await.unwrap();
+    let json = mabat::load_generated::<Crumb>().by_key(3_i64).json(&mut *conn).await.unwrap();
     assert_eq!(json[0]["parent"]["parent"]["name"], "Home");
     assert!(json[0]["parent"]["parent"]["parent"].is_null());
     let selection = Selection::parse("name parent { name }").unwrap();
-    let json = mabat::load::<Crumb>().by_key(4_i64).select(selection).json(&mut *conn).await.unwrap();
+    let json = mabat::load_generated::<Crumb>().by_key(4_i64).select(selection).json(&mut *conn).await.unwrap();
     assert_eq!(json, [serde_json::json!({ "name": "Android", "parent": { "name": "Phones" } })]);
 
     // A loop in the data cannot be held by a chain of values; levels end it
-    let looped = mabat::load::<Ring>().by_key(1_i64).one(&mut *conn).await.unwrap_err();
+    let looped = mabat::load_generated::<Ring>().by_key(1_i64).one(&mut *conn).await.unwrap_err();
     assert!(matches!(looped, Error::Cycle { view: "Ring", .. }), "{looped}");
-    let ring = mabat::load::<RingLevels>().by_key(1_i64).one(&mut *conn).await.unwrap();
+    let ring = mabat::load_generated::<RingLevels>().by_key(1_i64).one(&mut *conn).await.unwrap();
     assert_eq!(ring_ids(&ring), [1, 2, 3, 1, 2]);
 
     // Saving writes the reference's key
-    let electronics = mabat::load::<Crumb>().by_key(2_i64).one(&mut *conn).await.unwrap();
+    let electronics = mabat::load_generated::<Crumb>().by_key(2_i64).one(&mut *conn).await.unwrap();
     let mut tablets = Crumb { id: 6, name: "Tablets".into(), parent: Some(Box::new(electronics)) };
     mabat::save(&mut tablets, &mut *conn).await.unwrap();
-    let tablets = mabat::load::<Crumb>().by_key(6_i64).one(&mut *conn).await.unwrap();
+    let tablets = mabat::load_generated::<Crumb>().by_key(6_i64).one(&mut *conn).await.unwrap();
     assert_eq!(names(&tablets), ["Tablets", "Electronics", "Home"]);
 
     // The generated queries prepare against the database

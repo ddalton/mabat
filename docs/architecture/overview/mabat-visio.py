@@ -1024,7 +1024,7 @@ def fig_changes(doc):
 
     # ---- Mabat -------------------------------------------------------------
     c1 = code(p, xr, sz, half,
-              "let before = mabat::load::<Doc>().by_key(1).one(&mut tx).await?;\n"
+              "let before = mabat::load_generated::<Doc>().by_key(1).one(&mut tx).await?;\n"
               "let mut after = before.clone();          // plain values\n"
               "after.title = \"User guide\".into();\n"
               "after.sections.remove(1);                // gone\n"

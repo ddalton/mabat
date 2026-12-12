@@ -30,7 +30,7 @@
       "id": "batched-loading",
       "summary": "Load a view with one batched query per relationship, never one per row",
       "api": [
-        "mabat::load"
+        "mabat::load_generated"
       ],
       "rules": [
         "MPA-PLAN-1"
@@ -726,7 +726,7 @@
   ],
   "functions": [
     {
-      "api": "mabat::load::<T>()",
+      "api": "mabat::load_generated::<T>()",
       "summary": "Start a load of the generated queries",
       "rules": [
         "MPA-LOAD-1"
@@ -1465,7 +1465,7 @@
     {
       "id": "MPA-LOAD-1",
       "section": "5. Loading",
-      "text": "`mabat::load::<T>()` runs the generated queries; `Mabat::load::<T>()` runs them with the registry's overrides (section 7)."
+      "text": "`mabat::load_generated::<T>()` runs the generated queries; `Mabat::load::<T>()` runs them with the registry's overrides (section 7)."
     },
     {
       "id": "MPA-LOAD-2",
@@ -1495,7 +1495,7 @@
     {
       "id": "MPA-LOAD-7",
       "section": "5. Loading",
-      "text": "Filter and order columns are columns of the view's table. A load of a registry (`Mabat::load`) MUST name only columns that an override of the query selects: the columns of the view's fields (the key, the foreign keys of its references and, in a collection, the parent key included) and its `filterable` columns (MPA-VIEW-14). Any other column fails with `Error::ColumnNotSelected` before a query runs, whether the query is overridden or not, so that adding an override never breaks a load. `mabat::load`, which runs no override, accepts any column of the table; with SQL of its own (MPA-LOAD-19) it is restricted like a registry's load."
+      "text": "Filter and order columns are columns of the view's table. A load of a registry (`Mabat::load`) MUST name only columns that an override of the query selects: the columns of the view's fields (the key, the foreign keys of its references and, in a collection, the parent key included) and its `filterable` columns (MPA-VIEW-14). Any other column fails with `Error::ColumnNotSelected` before a query runs, whether the query is overridden or not, so that adding an override never breaks a load. `mabat::load_generated`, which runs no override, accepts any column of the table; with SQL of its own (MPA-LOAD-19) it is restricted like a registry's load."
     },
     {
       "id": "MPA-LOAD-8",

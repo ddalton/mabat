@@ -26,7 +26,7 @@ async fn invoices_match_independent_sql() {
     let Some(mut conn) = chinook().await else { return };
 
     let start = Instant::now();
-    let invoices = mabat::load::<InvoiceView>().order_by("invoice_id").all(&mut conn).await.unwrap();
+    let invoices = mabat::load_generated::<InvoiceView>().order_by("invoice_id").all(&mut conn).await.unwrap();
     eprintln!("loaded {} invoices with lines, tracks, albums and artists in {:?}", invoices.len(), start.elapsed());
 
     let expected = sqlx::query(
@@ -87,7 +87,7 @@ async fn artists_albums_and_playlists() {
     let Some(mut conn) = chinook().await else { return };
 
     // Albums in a map keyed by their title
-    let artists = mabat::load::<ArtistAlbums>().order_by("artist_id").all(&mut conn).await.unwrap();
+    let artists = mabat::load_generated::<ArtistAlbums>().order_by("artist_id").all(&mut conn).await.unwrap();
     let expected = sqlx::query(
         "SELECT ar.artist_id, coalesce(string_agg(al.title, '|' ORDER BY al.title COLLATE \"C\"), '') AS albums,
                 count(t.track_id) AS tracks
@@ -109,7 +109,7 @@ async fn artists_albums_and_playlists() {
     }
 
     // Playlists of tracks through the link table
-    let playlists = mabat::load::<PlaylistView>().order_by("playlist_id").all(&mut conn).await.unwrap();
+    let playlists = mabat::load_generated::<PlaylistView>().order_by("playlist_id").all(&mut conn).await.unwrap();
     let expected: BTreeMap<i32, i64> =
         sqlx::query("SELECT p.playlist_id, count(pt.track_id) AS n FROM playlist p LEFT JOIN playlist_track pt ON pt.playlist_id = p.playlist_id GROUP BY p.playlist_id")
             .fetch_all(&mut conn)
@@ -137,11 +137,11 @@ async fn filters_and_paging_on_tracks() {
         (col("unit_price").ge(1.0_f64) | col("media_type_id").eq(3_i32), "unit_price >= 1.0 OR media_type_id = 3"),
     ];
     for (condition, sql) in cases {
-        let n = mabat::load::<TrackView>().filter(condition).count(&mut conn).await.unwrap();
+        let n = mabat::load_generated::<TrackView>().filter(condition).count(&mut conn).await.unwrap();
         assert_eq!(n, count(&mut conn, &format!("SELECT count(*) FROM track WHERE {sql}")).await, "{sql}");
     }
 
-    let page: Vec<i32> = mabat::load::<TrackName>()
+    let page: Vec<i32> = mabat::load_generated::<TrackName>()
         .order_by_desc("milliseconds")
         .order_by("track_id")
         .limit(10)
@@ -174,10 +174,12 @@ fn pairs_levels(tree: &EmployeeLevels, manager: Option<i32>, out: &mut Vec<(i32,
 async fn reporting_hierarchy_as_recursive_trees() {
     let Some(mut conn) = chinook().await else { return };
 
-    let root = mabat::load::<EmployeeTree>().filter(col("reports_to").is_null()).one(&mut conn).await.unwrap();
+    let root =
+        mabat::load_generated::<EmployeeTree>().filter(col("reports_to").is_null()).one(&mut conn).await.unwrap();
     let mut cte = Vec::new();
     pairs_tree(&root, None, &mut cte);
-    let levels = mabat::load::<EmployeeLevels>().filter(col("reports_to").is_null()).one(&mut conn).await.unwrap();
+    let levels =
+        mabat::load_generated::<EmployeeLevels>().filter(col("reports_to").is_null()).one(&mut conn).await.unwrap();
     let mut by_level = Vec::new();
     pairs_levels(&levels, None, &mut by_level);
     assert_eq!(by_level, cte);
@@ -199,7 +201,7 @@ async fn reporting_hierarchy_as_recursive_trees() {
     assert_eq!(root.title.as_deref(), Some("General Manager"));
 
     // A subtree from any employee
-    let sales = mabat::load::<EmployeeTree>().by_key(2_i32).one(&mut conn).await.unwrap();
+    let sales = mabat::load_generated::<EmployeeTree>().by_key(2_i32).one(&mut conn).await.unwrap();
     let mut subtree = Vec::new();
     pairs_tree(&sales, Some(1), &mut subtree);
     assert_eq!(subtree, expected.iter().filter(|(id, m)| *id == 2 || *m == Some(2)).copied().collect::<Vec<_>>());
@@ -210,7 +212,7 @@ async fn employees_customers_and_invoices_as_a_graph() {
     let Some(mut conn) = chinook().await else { return };
 
     // From one sales agent, through the manager, every employee, customer and invoice is reachable
-    let graph = mabat::load::<Employee>().by_key(3_i32).graph(&mut conn).await.unwrap();
+    let graph = mabat::load_generated::<Employee>().by_key(3_i32).graph(&mut conn).await.unwrap();
     assert_eq!(graph.count::<Employee>() as i64, count(&mut conn, "SELECT count(*) FROM employee").await);
     assert_eq!(
         graph.count::<Customer>() as i64,
@@ -272,7 +274,7 @@ async fn tuned_overrides_return_the_same_invoices() {
     let mabat = mabat.await.unwrap();
     assert!(mabat.report().diagnostics().is_empty(), "{}", mabat.report());
 
-    let generated = mabat::load::<InvoiceView>().order_by("invoice_id").all(&mut conn).await.unwrap();
+    let generated = mabat::load_generated::<InvoiceView>().order_by("invoice_id").all(&mut conn).await.unwrap();
     let tuned = mabat.load::<InvoiceView>().order_by("invoice_id").all(&mut conn).await.unwrap();
     assert_eq!(tuned, generated);
     let stats = mabat.shadow_stats();

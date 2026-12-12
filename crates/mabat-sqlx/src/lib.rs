@@ -126,14 +126,25 @@ fn cached_plan(shape: &'static ViewShape) -> Result<Arc<QueryPlan>, Error> {
 /// Start loading values of a view with the generated queries, without overrides.
 ///
 /// ```ignore
-/// let task: TaskView = mabat::load::<TaskView>().by_key(id).one(&mut *tx).await?;
-/// let all: Vec<TaskView> = mabat::load::<TaskView>().order_by("name").limit(50).all(&mut *conn).await?;
+/// let task: TaskView = mabat::load_generated::<TaskView>().by_key(id).one(&mut *tx).await?;
+/// let all: Vec<TaskView> = mabat::load_generated::<TaskView>().order_by("name").limit(50).all(&mut *conn).await?;
 /// ```
 ///
 /// **This never runs an override.** In an application that has a [`Mabat`] registry, load with
 /// [`Mabat::load`]: a load started here ignores the registry's override files, with no error.
-pub fn load<T: View>() -> Load<T> {
+/// The name says so at each call.
+pub fn load_generated<T: View>() -> Load<T> {
     Load::new(Source::Generated)
+}
+
+/// The former name of [`load_generated`].
+#[deprecated(
+    since = "0.2.0",
+    note = "renamed `load_generated`: it runs the generated queries only and ignores a registry's overrides; \
+            load with `Mabat::load` in an application that has a registry"
+)]
+pub fn load<T: View>() -> Load<T> {
+    load_generated()
 }
 
 /// Save a value as an aggregate, in a transaction (a savepoint if the connection is in one):
@@ -407,7 +418,7 @@ impl Nested {
 }
 
 enum Source {
-    /// [`load`]: plan the view and run the generated queries.
+    /// [`load_generated`]: plan the view and run the generated queries.
     Generated,
     /// [`Mabat::load`] of a registered view.
     Registered(Arc<Checked>),
@@ -445,7 +456,7 @@ impl<T: View> Load<T, Typed> {
     /// ```ignore
     /// use mabat::Selection;
     /// let selection = Selection::parse("name assignee { name } children { name }")?;
-    /// let tasks = mabat::load::<TaskView>().select(selection).json(&mut conn).await?;
+    /// let tasks = mabat::load_generated::<TaskView>().select(selection).json(&mut conn).await?;
     /// ```
     pub fn select(self, selection: Selection) -> Load<T, Json> {
         Load {
@@ -507,7 +518,7 @@ impl<T: View, M> Load<T, M> {
     ///
     /// ```ignore
     /// use mabat::filter::col;
-    /// let open = mabat::load::<TaskView>().filter(col("status").eq("open")).all(&mut conn).await?;
+    /// let open = mabat::load_generated::<TaskView>().filter(col("status").eq("open")).all(&mut conn).await?;
     /// ```
     pub fn filter(mut self, condition: filter::Condition) -> Self {
         self.condition = Some(match self.condition.take() {
@@ -528,7 +539,7 @@ impl<T: View, M> Load<T, M> {
     /// override, it is not checked at startup: a missing alias fails when it runs.
     ///
     /// ```ignore
-    /// let top = mabat::load::<TopCustomer>()
+    /// let top = mabat::load_generated::<TopCustomer>()
     ///     .sql("SELECT c.customer_id, c.last_name, sum(i.total) AS sales FROM customer c \
     ///           JOIN invoice i ON i.customer_id = c.customer_id \
     ///           WHERE i.invoice_date >= :from GROUP BY c.customer_id, c.last_name")
@@ -561,7 +572,7 @@ impl<T: View, M> Load<T, M> {
     /// use mabat::Nested;
     /// use mabat::filter::col;
     /// // Every task with its three most recent open subtasks
-    /// let tasks = mabat::load::<TaskView>()
+    /// let tasks = mabat::load_generated::<TaskView>()
     ///     .nested("children", Nested::new().filter(col("done").eq(false)).order_by_desc("created_at").limit(3))
     ///     .all(&mut conn)
     ///     .await?;
@@ -800,7 +811,7 @@ impl<T: View> Load<T, Typed> {
     /// shared entities need no selection. The value is an array of the roots.
     ///
     /// ```ignore
-    /// let json = mabat::load::<Employee>().by_key(3).graph_json(&mut conn).await?;
+    /// let json = mabat::load_generated::<Employee>().by_key(3).graph_json(&mut conn).await?;
     /// // [{"$id": "Employee:3", "name": "Jane", "manager": {"$id": "Employee:2", …,
     /// //   "reports": [{"$ref": "Employee:3"}, …]}, …}]
     /// ```

@@ -28,7 +28,7 @@ and the views of its owned collections need a key field ([MPA-WRITE-2](../../spe
 ## Saving only what changed
 
 ```rust
-let before = mabat::load::<Board>().by_key(id).one(&mut tx).await?;
+let before = mabat::load_generated::<Board>().by_key(id).one(&mut tx).await?;
 let mut after = before.clone();
 after.name = "Roadmap 2".into();
 mabat::save_changes(&before, &mut after, &mut tx).await?;   // UPDATE "board" SET "name" = $1 WHERE "id" = $2

@@ -88,16 +88,16 @@ async fn pooled_loads_match_one_connection() {
     let Some(mut db) = TestDb::new("pooled_match", SCHEMA).await else { return };
     let pool = pool(&mut db, 4).await;
 
-    let expected = mabat::load::<BoardView>().order_by("id").all(&mut db.conn).await.unwrap();
+    let expected = mabat::load_generated::<BoardView>().order_by("id").all(&mut db.conn).await.unwrap();
     assert_eq!(expected.len(), 20);
     assert_eq!(expected.iter().map(|b| b.lists.iter().map(|l| l.cards.len()).sum::<usize>()).sum::<usize>(), 300);
 
     for mut pooled in [Pooled::snapshot(&pool, 4), Pooled::read_committed(&pool, 4)] {
-        let boards = mabat::load::<BoardView>().order_by("id").all(&mut pooled).await.unwrap();
+        let boards = mabat::load_generated::<BoardView>().order_by("id").all(&mut pooled).await.unwrap();
         assert_eq!(boards, expected);
-        let one = mabat::load::<BoardView>().by_key(7_i64).one(&mut pooled).await.unwrap();
+        let one = mabat::load_generated::<BoardView>().by_key(7_i64).one(&mut pooled).await.unwrap();
         assert_eq!(one, expected[6]);
-        let n = mabat::load::<BoardView>().count(&mut pooled).await.unwrap();
+        let n = mabat::load_generated::<BoardView>().count(&mut pooled).await.unwrap();
         assert_eq!(n, 20);
     }
     // The owner, lists and labels of the boards were queried on connections of their own
@@ -197,7 +197,7 @@ async fn a_failed_load_returns_its_connections() {
         assert!(error.to_string().contains("division by zero"), "{error}");
     }
     // The connections and their permits are back: the pool of two still serves loads
-    let boards = mabat::load::<BoardView>().all(&mut Pooled::snapshot(&pool, 2)).await.unwrap();
+    let boards = mabat::load_generated::<BoardView>().all(&mut Pooled::snapshot(&pool, 2)).await.unwrap();
     assert_eq!(boards.len(), 20);
 
     pool.close().await;
@@ -225,8 +225,8 @@ async fn graphs_load_on_a_pool() {
     let Some(mut db) = TestDb::new("pooled_graph", SCHEMA).await else { return };
     let pool = pool(&mut db, 4).await;
 
-    let one = mabat::load::<Member>().order_by("id").graph(&mut db.conn).await.unwrap();
-    let pooled = mabat::load::<Member>().order_by("id").graph(&mut Pooled::snapshot(&pool, 4)).await.unwrap();
+    let one = mabat::load_generated::<Member>().order_by("id").graph(&mut db.conn).await.unwrap();
+    let pooled = mabat::load_generated::<Member>().order_by("id").graph(&mut Pooled::snapshot(&pool, 4)).await.unwrap();
     assert_eq!(pooled.count::<Member>(), one.count::<Member>());
     assert_eq!(pooled.count::<Board>(), 20);
     let names = |graph: &mabat::Graph<Member>| {

@@ -192,7 +192,7 @@ issues and AI assistants can cite.
 ## 5. Loading
 
 ```rust
-let tasks = mabat::load::<TaskView>()
+let tasks = mabat::load_generated::<TaskView>()
     .filter(col("parent_id").is_null() & col("name").ilike("%release%"))
     .order_by("name")
     .limit(20)
@@ -200,7 +200,7 @@ let tasks = mabat::load::<TaskView>()
     .await?;
 ```
 
-- **MPA-LOAD-1** `mabat::load::<T>()` runs the generated queries; `Mabat::load::<T>()` runs them with the
+- **MPA-LOAD-1** `mabat::load_generated::<T>()` runs the generated queries; `Mabat::load::<T>()` runs them with the
   registry's overrides (section 7).
 - **MPA-LOAD-2** Terminals: `all` (every match), `one` (exactly one, else `Error::NotFound` or
   `Error::TooManyRows`), `optional` (at most one), `count` (`SELECT count(*)` of the root query, ignoring order and
@@ -218,7 +218,7 @@ let tasks = mabat::load::<TaskView>()
   MUST name only columns that an override of the query selects: the columns of the view's fields (the key, the
   foreign keys of its references and, in a collection, the parent key included) and its `filterable` columns
   (MPA-VIEW-14). Any other column fails with `Error::ColumnNotSelected` before a query runs, whether the query
-  is overridden or not, so that adding an override never breaks a load. `mabat::load`, which runs no override,
+  is overridden or not, so that adding an override never breaks a load. `mabat::load_generated`, which runs no override,
   accepts any column of the table; with SQL of its own (MPA-LOAD-19) it is restricted like a registry's load.
 - **MPA-LOAD-8** Children are decoded in the order of their query: `order_by`, then the key.
 - **MPA-LOAD-9** `nested(path, Nested)` filters, orders and pages the elements of the to-many collection whose

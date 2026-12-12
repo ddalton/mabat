@@ -95,18 +95,23 @@ where
     TaskView: ViewDecoder<C::Backend>,
     TaskNode: ViewDecoder<C::Backend>,
 {
-    let all = mabat::load::<TaskView>().order_by("id").all(conn).await.unwrap();
+    let all = mabat::load_generated::<TaskView>().order_by("id").all(conn).await.unwrap();
     assert_eq!(all.len(), TASKS as usize);
     assert_eq!(all[1].notes.len(), 2);
     for batch_size in [1000, 7, TASKS as usize * 2] {
-        let streamed: Vec<TaskView> =
-            mabat::load::<TaskView>().order_by("id").batch_size(batch_size).stream(conn).try_collect().await.unwrap();
+        let streamed: Vec<TaskView> = mabat::load_generated::<TaskView>()
+            .order_by("id")
+            .batch_size(batch_size)
+            .stream(conn)
+            .try_collect()
+            .await
+            .unwrap();
         assert!(streamed == all, "batch size {batch_size}");
     }
 
     // Filtered, ordered and paged, as `all` does
     let query = || {
-        mabat::load::<TaskView>()
+        mabat::load_generated::<TaskView>()
             .filter(col("priority").ge(2))
             .order_by_desc("priority")
             .order_by("id")
@@ -120,17 +125,24 @@ where
 
     // By keys, in the order of the root query
     let keys = [2400, 3, 77, 9999];
-    let streamed: Vec<TaskView> =
-        mabat::load::<TaskView>().by_keys(keys).order_by("id").batch_size(2).stream(conn).try_collect().await.unwrap();
+    let streamed: Vec<TaskView> = mabat::load_generated::<TaskView>()
+        .by_keys(keys)
+        .order_by("id")
+        .batch_size(2)
+        .stream(conn)
+        .try_collect()
+        .await
+        .unwrap();
     assert_eq!(streamed.iter().map(|t| t.id).collect::<Vec<_>>(), [3, 77, 2400]);
     let none: Vec<TaskView> =
-        mabat::load::<TaskView>().by_keys(Vec::<i64>::new()).stream(conn).try_collect().await.unwrap();
+        mabat::load_generated::<TaskView>().by_keys(Vec::<i64>::new()).stream(conn).try_collect().await.unwrap();
     assert!(none.is_empty());
 
     // JSON, of a selection, as `json` writes it
     let selection = || Selection::parse("name owner { name } notes { body }").unwrap();
-    let json = mabat::load::<TaskView>().select(selection()).order_by("id").limit(50).json(conn).await.unwrap();
-    let streamed: Vec<serde_json::Value> = mabat::load::<TaskView>()
+    let json =
+        mabat::load_generated::<TaskView>().select(selection()).order_by("id").limit(50).json(conn).await.unwrap();
+    let streamed: Vec<serde_json::Value> = mabat::load_generated::<TaskView>()
         .select(selection())
         .order_by("id")
         .limit(50)
@@ -141,7 +153,7 @@ where
         .unwrap();
     assert_eq!(streamed, json);
     // A graph view needs a selection to stream as JSON
-    let nodes: Vec<serde_json::Value> = mabat::load::<TaskNode>()
+    let nodes: Vec<serde_json::Value> = mabat::load_generated::<TaskNode>()
         .select(Selection::parse("id owner { name }").unwrap())
         .order_by("id")
         .limit(3)
@@ -152,20 +164,20 @@ where
     assert_eq!(nodes[0]["owner"]["name"], "Person 2");
 
     // What cannot be streamed is an error, yielded once
-    let mut graph = Box::pin(mabat::load::<TaskNode>().stream(conn));
+    let mut graph = Box::pin(mabat::load_generated::<TaskNode>().stream(conn));
     assert!(matches!(graph.next().await, Some(Err(Error::GraphRequired { view: "TaskNode" }))));
     assert!(graph.next().await.is_none());
     drop(graph);
-    let mut unknown = Box::pin(mabat::load::<TaskView>().filter(col("nope").eq(1)).stream(conn));
+    let mut unknown = Box::pin(mabat::load_generated::<TaskView>().filter(col("nope").eq(1)).stream(conn));
     assert!(matches!(unknown.next().await, Some(Err(Error::Query { .. }))), "an unknown column fails the keys query");
     assert!(unknown.next().await.is_none());
     drop(unknown);
 
     // A stream dropped early gives the connection back
-    let mut first = Box::pin(mabat::load::<TaskView>().order_by("id").batch_size(100).stream(conn));
+    let mut first = Box::pin(mabat::load_generated::<TaskView>().order_by("id").batch_size(100).stream(conn));
     assert_eq!(first.next().await.unwrap().unwrap().id, 1);
     drop(first);
-    assert_eq!(mabat::load::<TaskView>().count(conn).await.unwrap(), TASKS);
+    assert_eq!(mabat::load_generated::<TaskView>().count(conn).await.unwrap(), TASKS);
 }
 
 /// Overrides of the root and child queries apply to every batch.
@@ -197,7 +209,7 @@ where
     TaskView: ViewDecoder<C::Backend>,
     for<'e> &'e mut O: Executor<'e, Database = O::Database>,
 {
-    let mut stream = Box::pin(mabat::load::<TaskView>().order_by("id").batch_size(1000).stream(conn));
+    let mut stream = Box::pin(mabat::load_generated::<TaskView>().order_by("id").batch_size(1000).stream(conn));
     assert_eq!(stream.next().await.unwrap().unwrap().id, 1);
     other.execute("DELETE FROM note WHERE task_id = 2400").await.unwrap();
     other.execute("DELETE FROM task WHERE id = 2400").await.unwrap();
@@ -212,7 +224,7 @@ where
     TaskView: ViewDecoder<C::Backend>,
     for<'e> &'e mut O: Executor<'e, Database = O::Database>,
 {
-    let mut stream = Box::pin(mabat::load::<TaskView>().order_by("id").batch_size(1000).stream(conn));
+    let mut stream = Box::pin(mabat::load_generated::<TaskView>().order_by("id").batch_size(1000).stream(conn));
     assert_eq!(stream.next().await.unwrap().unwrap().id, 1);
     other.execute("DELETE FROM note WHERE task_id = 2401").await.unwrap();
     other.execute("DELETE FROM task WHERE id = 2401").await.unwrap();
@@ -266,20 +278,26 @@ async fn postgres() {
     // On one connection the keys are read from a cursor, a batch at a time, closed when the
     // stream ends; one left by a stream dropped early is closed by the next stream
     assert_eq!(open_cursors(&mut conn).await, 0);
-    let mut first = Box::pin(mabat::load::<TaskView>().order_by("id").batch_size(100).stream(&mut conn));
+    let mut first = Box::pin(mabat::load_generated::<TaskView>().order_by("id").batch_size(100).stream(&mut conn));
     assert_eq!(first.next().await.unwrap().unwrap().id, 1);
     drop(first);
     assert_eq!(open_cursors(&mut conn).await, 1);
-    let n = mabat::load::<TaskView>().batch_size(1000).stream(&mut conn).try_fold(0, |n, _| async move { Ok(n + 1) });
+    let n = mabat::load_generated::<TaskView>()
+        .batch_size(1000)
+        .stream(&mut conn)
+        .try_fold(0, |n, _| async move { Ok(n + 1) });
     assert_eq!(n.await.unwrap(), TASKS);
     assert_eq!(open_cursors(&mut conn).await, 0);
     // A batch size that divides the keys: the last batch is full, and an empty one ends the stream
-    let n = mabat::load::<TaskView>().batch_size(500).stream(&mut conn).try_fold(0, |n, _| async move { Ok(n + 1) });
+    let n = mabat::load_generated::<TaskView>()
+        .batch_size(500)
+        .stream(&mut conn)
+        .try_fold(0, |n, _| async move { Ok(n + 1) });
     assert_eq!(n.await.unwrap(), TASKS);
     assert_eq!(open_cursors(&mut conn).await, 0);
     // In a transaction too
     conn.execute("BEGIN").await.unwrap();
-    let mut stream = Box::pin(mabat::load::<TaskView>().order_by("id").batch_size(1000).stream(&mut conn));
+    let mut stream = Box::pin(mabat::load_generated::<TaskView>().order_by("id").batch_size(1000).stream(&mut conn));
     assert_eq!(stream.next().await.unwrap().unwrap().id, 1);
     let rest: Vec<TaskView> = stream.try_collect().await.unwrap();
     assert_eq!(rest.len(), TASKS as usize - 1);
@@ -293,16 +311,25 @@ async fn postgres() {
         .connect_with(options.options([("search_path", schema.as_str())]))
         .await
         .unwrap();
-    let all = mabat::load::<TaskView>().order_by("id").all(&mut conn).await.unwrap();
+    let all = mabat::load_generated::<TaskView>().order_by("id").all(&mut conn).await.unwrap();
     let mut pooled = mabat::Pooled::snapshot(&pool, 3);
-    let streamed: Vec<TaskView> =
-        mabat::load::<TaskView>().order_by("id").batch_size(400).stream(&mut pooled).try_collect().await.unwrap();
+    let streamed: Vec<TaskView> = mabat::load_generated::<TaskView>()
+        .order_by("id")
+        .batch_size(400)
+        .stream(&mut pooled)
+        .try_collect()
+        .await
+        .unwrap();
     assert!(streamed == all);
     let spawned = tokio::spawn({
         let pool = pool.clone();
         async move {
             let mut conn = pool.acquire().await.unwrap();
-            mabat::load::<TaskView>().stream(&mut conn).try_fold(0, |n, _| async move { Ok(n + 1) }).await.unwrap()
+            mabat::load_generated::<TaskView>()
+                .stream(&mut conn)
+                .try_fold(0, |n, _| async move { Ok(n + 1) })
+                .await
+                .unwrap()
         }
     });
     assert_eq!(spawned.await.unwrap(), TASKS);

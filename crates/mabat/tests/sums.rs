@@ -182,10 +182,10 @@ fn expected() -> Vec<IssueView> {
 async fn loads_every_variant() {
     let Some(mut db) = setup("sums").await else { return };
 
-    let issues = mabat::load::<IssueView>().order_by("id").all(&mut db.conn).await.unwrap();
+    let issues = mabat::load_generated::<IssueView>().order_by("id").all(&mut db.conn).await.unwrap();
     assert_eq!(issues, expected());
 
-    let one = mabat::load::<IssueView>().by_key(3_i64).one(&mut db.conn).await.unwrap();
+    let one = mabat::load_generated::<IssueView>().by_key(3_i64).one(&mut db.conn).await.unwrap();
     assert_eq!(one, expected().remove(2));
 
     db.drop().await;
@@ -229,7 +229,7 @@ async fn columns_of_other_variants_must_be_null() {
     let Some(mut db) = setup("sums_strict").await else { return };
     db.execute("UPDATE issue SET assignee = 'bob' WHERE id = 1").await;
 
-    let err = mabat::load::<IssueView>().by_key(1_i64).one(&mut db.conn).await.unwrap_err();
+    let err = mabat::load_generated::<IssueView>().by_key(1_i64).one(&mut db.conn).await.unwrap_err();
     match &err {
         Error::OtherVariantColumn { view, path, tag } => {
             assert_eq!((*view, path.as_str(), tag.as_str()), ("IssueView", "state.Assigned.assignee", "open"));
@@ -258,7 +258,7 @@ async fn columns_of_other_variants_must_be_null() {
         Closed,
     }
 
-    let issue = mabat::load::<LenientIssue>().by_key(1_i64).one(&mut db.conn).await.unwrap();
+    let issue = mabat::load_generated::<LenientIssue>().by_key(1_i64).one(&mut db.conn).await.unwrap();
     assert_eq!(issue.state, LenientState::Open);
 
     db.drop().await;
@@ -284,7 +284,7 @@ async fn unknown_and_null_tags_are_errors() {
     }
 
     let Some(mut db) = setup("sums_tags").await else { return };
-    let err = mabat::load::<NarrowIssue>().by_key(2_i64).one(&mut db.conn).await.unwrap_err();
+    let err = mabat::load_generated::<NarrowIssue>().by_key(2_i64).one(&mut db.conn).await.unwrap_err();
     match &err {
         Error::UnknownTag { path, tag, expected, .. } => {
             assert_eq!((path.as_str(), tag.as_str()), ("state.$tag", "assigned"));
@@ -294,7 +294,7 @@ async fn unknown_and_null_tags_are_errors() {
     }
 
     db.execute("UPDATE issue SET payment_kind = NULL WHERE id = 1").await;
-    let err = mabat::load::<IssueView>().by_key(1_i64).one(&mut db.conn).await.unwrap_err();
+    let err = mabat::load_generated::<IssueView>().by_key(1_i64).one(&mut db.conn).await.unwrap_err();
     assert!(matches!(&err, Error::NullTag { path, .. } if path == "payment.$tag"), "{err}");
 
     db.drop().await;
@@ -305,7 +305,7 @@ async fn missing_variant_rows_are_errors() {
     let Some(mut db) = setup("sums_missing").await else { return };
     db.execute("UPDATE issue SET payment_kind = 'bank' WHERE id = 5").await;
 
-    let err = mabat::load::<IssueView>().by_key(5_i64).one(&mut db.conn).await.unwrap_err();
+    let err = mabat::load_generated::<IssueView>().by_key(5_i64).one(&mut db.conn).await.unwrap_err();
     assert!(matches!(&err, Error::MissingVariant { view: "IssueView", path } if path == "payment.Bank"), "{err}");
 
     db.drop().await;
@@ -375,7 +375,7 @@ async fn overrides_of_enums() {
 async fn enums_as_json() {
     let Some(mut db) = setup("sums_json").await else { return };
 
-    let issues = mabat::load::<IssueView>().order_by("id").json(&mut db.conn).await.unwrap();
+    let issues = mabat::load_generated::<IssueView>().order_by("id").json(&mut db.conn).await.unwrap();
     assert_eq!(
         issues[2],
         serde_json::json!({
@@ -404,7 +404,7 @@ async fn enums_as_json() {
     );
 
     // Selected: an enum is loaded whole
-    let selected = mabat::load::<IssueView>()
+    let selected = mabat::load_generated::<IssueView>()
         .by_key(4_i64)
         .select(mabat::Selection::parse("state payment").unwrap())
         .json(&mut db.conn)

@@ -110,7 +110,7 @@ fn cte(name: &str, children: Vec<CategoryCte>) -> CategoryCte {
 async fn lists_are_placed_by_index_and_maps_are_keyed() {
     let Some(mut db) = setup("collections").await else { return };
 
-    let playlists = mabat::load::<PlaylistView>().order_by("id").all(&mut db.conn).await.unwrap();
+    let playlists = mabat::load_generated::<PlaylistView>().order_by("id").all(&mut db.conn).await.unwrap();
     let titles: Vec<&str> = playlists[0].songs.iter().map(|s| s.title.as_str()).collect();
     assert_eq!(titles, ["Beta", "Alpha", "Beta", "Gamma"]);
     let settings: Vec<(&str, &str)> =
@@ -178,11 +178,11 @@ async fn overrides_return_rows_in_any_order() {
 async fn duplicate_indices_and_map_keys_are_errors() {
     let Some(mut db) = setup("collections_duplicates").await else { return };
     db.execute("INSERT INTO setting (playlist_id, name, value) VALUES (1, 'volume', '11')").await;
-    let err = mabat::load::<PlaylistView>().by_key(1_i64).one(&mut db.conn).await.unwrap_err();
+    let err = mabat::load_generated::<PlaylistView>().by_key(1_i64).one(&mut db.conn).await.unwrap_err();
     assert!(matches!(&err, Error::DuplicateMapKey { path, .. } if path == "settings"), "{err}");
 
     db.execute("UPDATE category SET position = 0 WHERE id = 4").await;
-    let err = mabat::load::<CategoryTree>().by_key(1_i64).one(&mut db.conn).await.unwrap_err();
+    let err = mabat::load_generated::<CategoryTree>().by_key(1_i64).one(&mut db.conn).await.unwrap_err();
     assert!(matches!(&err, Error::ListIndex { path, .. } if path == "children.children"), "{err}");
     assert!(err.to_string().contains("two elements of a list have the index 0"), "{err}");
 
@@ -194,7 +194,7 @@ async fn recursive_views_level_by_level() {
     let Some(mut db) = setup("collections_depth").await else { return };
 
     // At most 3 levels below the root: Epic, 4 levels down, is not loaded
-    let catalog = mabat::load::<CategoryTree>().by_key(1_i64).one(&mut db.conn).await.unwrap();
+    let catalog = mabat::load_generated::<CategoryTree>().by_key(1_i64).one(&mut db.conn).await.unwrap();
     assert_eq!(
         catalog,
         tree(
@@ -207,7 +207,7 @@ async fn recursive_views_level_by_level() {
     );
 
     // Any node can be the root
-    let fiction = mabat::load::<CategoryTree>().by_key(5_i64).one(&mut db.conn).await.unwrap();
+    let fiction = mabat::load_generated::<CategoryTree>().by_key(5_i64).one(&mut db.conn).await.unwrap();
     assert_eq!(fiction, tree("Fiction", vec![tree("Fantasy", vec![tree("Epic", vec![])])]));
 
     let plan = mabat::plan::<CategoryTree>().unwrap();
@@ -220,7 +220,7 @@ async fn recursive_views_level_by_level() {
 async fn recursive_views_in_one_query() {
     let Some(mut db) = setup("collections_cte").await else { return };
 
-    let catalog = mabat::load::<CategoryCte>().by_key(1_i64).one(&mut db.conn).await.unwrap();
+    let catalog = mabat::load_generated::<CategoryCte>().by_key(1_i64).one(&mut db.conn).await.unwrap();
     assert_eq!(
         catalog,
         cte(
@@ -236,7 +236,8 @@ async fn recursive_views_in_one_query() {
     );
 
     // Roots that are below other roots: each row is loaded once and placed under its parent
-    let both = mabat::load::<CategoryCte>().by_keys([3_i64, 5]).order_by("id").all(&mut db.conn).await.unwrap();
+    let both =
+        mabat::load_generated::<CategoryCte>().by_keys([3_i64, 5]).order_by("id").all(&mut db.conn).await.unwrap();
     assert_eq!(both[0].children[0], both[1]);
     assert_eq!(both[1].children.len(), 1);
 
@@ -245,7 +246,7 @@ async fn recursive_views_in_one_query() {
 
     // A cycle in the data cannot be a tree
     db.execute("UPDATE category SET parent_id = 7 WHERE id = 5").await;
-    let err = mabat::load::<CategoryCte>().by_key(6_i64).one(&mut db.conn).await.unwrap_err();
+    let err = mabat::load_generated::<CategoryCte>().by_key(6_i64).one(&mut db.conn).await.unwrap_err();
     assert!(matches!(&err, Error::Cycle { path, .. } if path == "children"), "{err}");
 
     db.drop().await;
@@ -271,7 +272,7 @@ async fn recursive_overrides_apply_to_every_level() {
     let explain = mabat.explain::<CategoryTree>().unwrap();
     assert!(explain.contains("children: repeats the query 0 level(s) up, at most 3 levels"), "{explain}");
 
-    let generated = mabat::load::<CategoryTree>().by_key(1_i64).one(&mut db.conn).await.unwrap();
+    let generated = mabat::load_generated::<CategoryTree>().by_key(1_i64).one(&mut db.conn).await.unwrap();
     let loaded = mabat.load::<CategoryTree>().by_key(1_i64).one(&mut db.conn).await.unwrap();
     assert_eq!(loaded, generated);
 

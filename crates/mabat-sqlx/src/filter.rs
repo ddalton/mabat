@@ -3,7 +3,7 @@
 //! ```ignore
 //! use mabat::filter::col;
 //!
-//! let open = mabat::load::<TaskView>()
+//! let open = mabat::load_generated::<TaskView>()
 //!     .filter(col("status").eq("open").and(col("created_at").gt(since)))
 //!     .filter(col("assignee_id").is_in([1_i64, 2, 3]))
 //!     .all(&mut conn)

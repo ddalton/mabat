@@ -24,14 +24,14 @@ async fn tasks_round_trip() {
         children: Vec::new(),
     };
     mabat::save(&mut task, &mut db.conn).await.unwrap();
-    let loaded = mabat::load::<TaskView>().by_key(id(0x99)).one(&mut db.conn).await.unwrap();
+    let loaded = mabat::load_generated::<TaskView>().by_key(id(0x99)).one(&mut db.conn).await.unwrap();
     assert_eq!(loaded, task);
 
     // The referenced person is a separate aggregate: its row is not written
     let mut renamed = task;
     renamed.assignee = Some(PersonView { id: 2, name: "Someone else".into(), email: None });
     mabat::save(&mut renamed, &mut db.conn).await.unwrap();
-    let person = mabat::load::<PersonView>().by_key(2_i64).one(&mut db.conn).await.unwrap();
+    let person = mabat::load_generated::<PersonView>().by_key(2_i64).one(&mut db.conn).await.unwrap();
     assert_eq!(person.name, "Alan Turing");
 
     // A collection of a view without a key field cannot be saved
@@ -71,7 +71,7 @@ struct TagCode {
 #[tokio::test]
 async fn columns_without_encode_fail_when_saved() {
     let Some(mut db) = setup("save_encode").await else { return };
-    let mut tag = mabat::load::<TagCode>().by_key("bug").one(&mut db.conn).await.unwrap();
+    let mut tag = mabat::load_generated::<TagCode>().by_key("bug").one(&mut db.conn).await.unwrap();
     assert_eq!(tag.label, "Bug");
     let error = mabat::save(&mut tag, &mut db.conn).await.unwrap_err();
     assert!(matches!(error, Error::Write { view: "TagCode", .. }), "{error}");

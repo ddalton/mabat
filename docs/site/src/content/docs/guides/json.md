@@ -11,7 +11,7 @@ like a GraphQL selection set; only its columns are selected and only its child q
 use mabat::Selection;
 
 let selection = Selection::parse("name assignee { name } children { name }")?;
-let tasks = mabat::load::<TaskView>().select(selection).json(&mut conn).await?;
+let tasks = mabat::load_generated::<TaskView>().select(selection).json(&mut conn).await?;
 // [{ "name": "Release", "assignee": { "name": "Ada" }, "children": [{ "name": "Write docs" }] }]
 ```
 
