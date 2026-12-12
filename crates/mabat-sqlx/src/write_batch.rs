@@ -82,8 +82,9 @@ where
         let encode = |e: sqlx::error::BoxDynError| Error::Write { view: shape.name, message: e.to_string() };
         let mut written: Vec<Written> = items.iter().map(|_| Written::default()).collect();
 
-        // The parent's key and the position, for elements of collections
+        // The references, then the parent's key and the position, for elements of collections
         for item in &mut items {
+            item.row.write_references()?;
             if let Some(parent) = &item.parent {
                 item.row.bind_key(parent.fk.to_string(), Some(&parent.key))?;
                 if let Some((column, index)) = parent.index {
@@ -109,12 +110,12 @@ where
                 row.bind_key(column, Some(&Key::Int(current)))?;
                 written[i].version = Some(current);
             }
-            let sql = statement::insert_generated(B::DIALECT, shape.table, shape.key_column, &row.columns);
-            let key = B::insert_generated(&mut *conn, sql.clone(), std::mem::take(&mut row.args))
-                .await
-                .map_err(|e| query_error(shape, &sql, e))?;
+            let (part, args) = (row.generated_part.take(), std::mem::take(&mut row.args));
+            let (key, generated) =
+                crate::write::insert_generated::<B>(&mut *conn, shape, part, &row.columns, args).await?;
             row.key = Some(key.clone());
             written[i].key = Some(key);
+            written[i].generated = generated;
             status[i] = Status::Inserted;
         }
 
@@ -276,8 +277,15 @@ where
                 };
                 for (position, link) in rows.into_iter().enumerate() {
                     let linked = link.key.clone().ok_or_else(|| encode("a linked value has no key".into()))?;
-                    let mut names = vec![child.fk.to_string(), through.target.to_string()];
-                    let mut values = vec![Owned::Key(owner.clone()), Owned::Key(linked)];
+                    // The columns of the two foreign keys, each with the value of its key column
+                    let mut names = Vec::new();
+                    let mut values = Vec::new();
+                    for (columns, key) in [(child.fk, &owner), (through.target, &linked)] {
+                        for (column, part) in mabat_core::columns(columns).zip(key.parts()) {
+                            names.push(column.to_string());
+                            values.push(Owned::Key(part.clone()));
+                        }
+                    }
                     if let Some(column) = child.index {
                         names.push(column.to_string());
                         values.push(Owned::Key(Key::Int(position as i64)));
@@ -330,14 +338,9 @@ async fn lock_keys<B: Backend>(
         let mut args = B::Arguments::default();
         B::add_keys(&mut args, &keys).map_err(|e| Error::Write { view: shape.name, message: e.to_string() })?;
         let rows = B::fetch_args(&mut *conn, sql.clone(), args).await.map_err(|e| query_error(shape, &sql, e))?;
+        let parts = mabat_core::column_count(shape.key_column);
         for row in &rows {
-            let kind = B::key_kind(B::column_type(row, 0)).ok_or_else(|| Error::Write {
-                view: shape.name,
-                message: format!("the key column `{}` cannot hold keys", shape.key_column),
-            })?;
-            if let Some(key) = B::read_key(row, 0, kind).map_err(|e| query_error(shape, &sql, e))? {
-                found.insert(key);
-            }
+            found.extend(crate::write::row_key::<B>(row, parts, shape, &sql)?);
         }
     }
     Ok(found)
@@ -402,26 +405,28 @@ fn updates<B: Backend>(
     let version = items[rows[0]].row.version.as_ref().map(|(column, _)| column.clone());
     // A row of a view whose only column is its key has nothing to update: it is inserted,
     // unless it exists
-    if names.iter().all(|n| n == shape.key_column) && version.is_none() {
+    let key_columns: Vec<&str> = mabat_core::columns(shape.key_column).collect();
+    if names.iter().all(|n| key_columns.contains(&n.as_str())) && version.is_none() {
         return Ok(Vec::new());
     }
     let casts: Option<Vec<Option<String>>> = types.get(shape.table).map(|columns| {
         let mut casts: Vec<Option<String>> = names.iter().map(|n| columns.get(n).cloned()).collect();
-        casts.push(columns.get(shape.key_column).cloned());
+        casts.extend(key_columns.iter().map(|column| columns.get(*column).cloned()));
         if let Some(version) = &version {
             casts.push(columns.get(version).cloned());
         }
         casts
     });
     let mut statements = Vec::new();
-    for chunk in rows.chunks((MAX_PARAMETERS / (names.len() + 2)).max(1)) {
+    for chunk in rows.chunks((MAX_PARAMETERS / (names.len() + key_columns.len() + 1)).max(1)) {
         let mut values = Vec::with_capacity(chunk.len());
         let mut args = B::Arguments::default();
         for &i in chunk {
             let row = &items[i].row;
             let mut row_values: Vec<ColumnValue> = row.columns.iter().map(|(_, v)| v.clone()).collect();
             bind_owned(row, &mut args).map_err(encode)?;
-            row_values.push(ColumnValue::Bound);
+            // The key: a value for each of its columns
+            row_values.extend(key_columns.iter().map(|_| ColumnValue::Bound));
             B::add_key(&mut args, row.key.as_ref().expect("existing rows have keys")).map_err(encode)?;
             if let Some((_, current)) = &row.version {
                 row_values.push(ColumnValue::Bound);
@@ -496,14 +501,9 @@ async fn run_updates<B: Backend>(
             let returned =
                 B::fetch_args(&mut *conn, sql.clone(), args).await.map_err(|e| query_error(shape, &sql, e))?;
             let mut found = HashSet::new();
+            let parts = mabat_core::column_count(shape.key_column);
             for row in &returned {
-                let kind = B::key_kind(B::column_type(row, 0)).ok_or_else(|| Error::Write {
-                    view: shape.name,
-                    message: format!("the key column `{}` cannot hold keys", shape.key_column),
-                })?;
-                if let Some(key) = B::read_key(row, 0, kind).map_err(|e| query_error(shape, &sql, e))? {
-                    found.insert(key);
-                }
+                found.extend(crate::write::row_key::<B>(row, parts, shape, &sql)?);
             }
             updated.extend(rows.into_iter().zip(keys).filter(|(_, key)| found.contains(key)).map(|(i, _)| i));
         } else {

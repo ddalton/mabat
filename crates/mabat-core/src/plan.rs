@@ -538,13 +538,6 @@ impl QueryPlan {
             }
         }
         let key_alias = key_aliases.join(", ");
-        if cte.is_some() && key_parts > 1 {
-            return Err(PlanError::UnsupportedRecursion {
-                view: shape.name,
-                path,
-                reason: "`recursive = \"cte\"` needs a key of one column; use `depth = n` with a composite key",
-            });
-        }
 
         let filter_columns = Self::filter_columns(shape, &link, cte.is_some(), &columns);
         Ok(QueryPlan {

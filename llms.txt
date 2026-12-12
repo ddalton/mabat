@@ -69,7 +69,7 @@ Mabat's contract is the MPA (Mabat Persistence Architecture) specification: numb
 - **MPA-NOT-7** Arguments on map collections in GraphQL, and GraphQL mutations.
 - **MPA-NOT-8** Pipelining queries on one connection.
 - **MPA-NOT-9** Schema generation or migrations: views describe existing tables.
-- **MPA-NOT-11** With a composite key (MPA-VIEW-16): a key the database generates, `recursive = "cte"`, saving its entities in a graph (`save_graph`), and a foreign key of only some of the key's columns. `save_all` saves values with composite keys one by one, not by table.
+- **MPA-NOT-11** With a composite key (MPA-VIEW-16): more than one column that the database generates, and a foreign key of only some of the key's columns, which would not identify a row.
 - **MPA-NOT-12** A `join` reference that leads back to itself (MPA-VIEW-15), and filtering or ordering by the columns of a joined reference.
 <!-- end of generated not supported -->
 

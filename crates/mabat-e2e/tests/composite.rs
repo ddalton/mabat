@@ -52,6 +52,17 @@ CREATE TABLE shipment (
     line_no  INT,
     FOREIGN KEY (order_id, line_no) REFERENCES order_line (order_id, line_no)
 );
+CREATE TABLE part (
+    plant        BIGINT NOT NULL,
+    code         INT NOT NULL,
+    name         VARCHAR(50) NOT NULL,
+    parent_plant BIGINT,
+    parent_code  INT,
+    PRIMARY KEY (plant, code)
+);
+INSERT INTO part VALUES
+    (1, 1, 'engine', NULL, NULL), (1, 2, 'block', 1, 1), (1, 3, 'head', 1, 1), (1, 4, 'piston', 1, 2),
+    (1, 5, 'bolt', 1, 2), (2, 1, 'pump', NULL, NULL), (2, 2, 'seal', 2, 1);
 INSERT INTO orders VALUES (1, 'Ada'), (2, 'Grace');
 INSERT INTO order_line VALUES (1, 1, 'bolt', 10, 'none'), (1, 2, 'nut', 20, 'none'), (2, 1, 'gear', 3, 'boxed');
 INSERT INTO boxed VALUES (2, 1, 40);
@@ -183,6 +194,243 @@ struct AllocationNode {
     warehouse: String,
     #[view(to_one(fk = "order_id, line_no"))]
     line: Ref<LineNode>,
+}
+
+/// A tree of parts, whose key is the plant and the code of the part: every level in one query.
+#[derive(View, Debug, PartialEq, Clone)]
+#[view(table = "part", key = "plant, code")]
+struct PartTree {
+    plant: i64,
+    code: i32,
+    name: String,
+    #[view(child(fk = "parent_plant, parent_code", order_by = "name", recursive = "cte"))]
+    parts: Vec<PartTree>,
+}
+
+/// The same tree a level at a time, to compare with.
+#[derive(View, Debug, PartialEq, Clone)]
+#[view(table = "part", key = "plant, code")]
+struct PartLevels {
+    plant: i64,
+    code: i32,
+    name: String,
+    #[view(child(fk = "parent_plant, parent_code", order_by = "name", depth = 5))]
+    parts: Vec<PartLevels>,
+}
+
+/// A part with the chain of the parts that contain it, in one query.
+#[derive(View, Debug, PartialEq, Clone)]
+#[view(table = "part", key = "plant, code")]
+struct PartChain {
+    name: String,
+    #[view(to_one(fk = "parent_plant, parent_code", recursive = "cte"))]
+    parent: Option<Box<PartChain>>,
+}
+
+/// Recursive collections and references by composite keys, with one `WITH RECURSIVE` query.
+async fn recursion<C: Conn>(conn: &mut C)
+where
+    PartTree: ViewDecoder<C::Backend>,
+    PartLevels: ViewDecoder<C::Backend>,
+    PartChain: ViewDecoder<C::Backend>,
+{
+    assert_eq!(mabat::plan::<PartTree>().unwrap().query_count(), 2);
+    let tree = mabat::load_generated::<PartTree>().by_key((1, 1)).one(conn).await.unwrap();
+    fn names(part: &PartTree) -> String {
+        let parts: Vec<String> = part.parts.iter().map(names).collect();
+        if parts.is_empty() { part.name.clone() } else { format!("{}({})", part.name, parts.join(" ")) }
+    }
+    assert_eq!(names(&tree), "engine(block(bolt piston) head)");
+    // The part with the same code in another plant is another part
+    let other = mabat::load_generated::<PartTree>().by_key((2, 1)).one(conn).await.unwrap();
+    assert_eq!(names(&other), "pump(seal)");
+    // The same parts as a query per level loads
+    let levels = mabat::load_generated::<PartLevels>().by_keys([(1, 1), (2, 1)]).order_by("name").all(conn).await;
+    let trees = mabat::load_generated::<PartTree>().by_keys([(1, 1), (2, 1)]).order_by("name").all(conn).await.unwrap();
+    fn same(tree: &PartTree, levels: &PartLevels) -> bool {
+        (tree.plant, tree.code, &tree.name) == (levels.plant, levels.code, &levels.name)
+            && tree.parts.len() == levels.parts.len()
+            && tree.parts.iter().zip(&levels.parts).all(|(t, l)| same(t, l))
+    }
+    let levels = levels.unwrap();
+    assert!(trees.len() == 2 && trees.iter().zip(&levels).all(|(t, l)| same(t, l)));
+
+    // The chain of the parts that contain a part
+    let piston = mabat::load_generated::<PartChain>().by_key((1, 4)).one(conn).await.unwrap();
+    let mut chain = vec![piston.name.as_str()];
+    let mut next = &piston.parent;
+    while let Some(part) = next {
+        chain.push(part.name.as_str());
+        next = &part.parent;
+    }
+    assert_eq!(chain, ["piston", "block", "engine"]);
+}
+
+/// A ticket of a tenant: the application assigns the tenant, the database generates the id.
+#[derive(View, Debug, PartialEq, Clone)]
+#[view(table = "ticket", key = "tenant, id")]
+struct Ticket {
+    tenant: i64,
+    #[view(generated)]
+    id: Option<i64>,
+    title: String,
+    #[view(child(fk = "tenant, ticket_id", order_by = "id"))]
+    comments: Vec<Comment>,
+}
+
+#[derive(View, Debug, PartialEq, Clone)]
+#[view(table = "ticket_comment")]
+struct Comment {
+    #[view(generated)]
+    id: Option<i64>,
+    body: String,
+}
+
+/// A column of a composite key that the database generates: read back when the row is inserted,
+/// into the value and into the rows it owns.
+async fn generated<C: Conn>(conn: &mut C)
+where
+    C::Backend: Send,
+    <C::Backend as sqlx::Database>::Connection: Send,
+    Ticket: ViewEncoder<C::Backend>,
+    Comment: ViewEncoder<C::Backend>,
+{
+    let comment = |body: &str| Comment { id: None, body: body.into() };
+    let mut first =
+        Ticket { tenant: 7, id: None, title: "Crash".into(), comments: vec![comment("seen"), comment("me too")] };
+    mabat::save(&mut first, conn).await.unwrap();
+    let id = first.id.expect("the database generated the id");
+    assert!(first.comments.iter().all(|c| c.id.is_some()));
+    let mut second = Ticket { tenant: 8, id: None, title: "Typo".into(), comments: vec![] };
+    mabat::save(&mut second, conn).await.unwrap();
+    assert_ne!(second.id, first.id);
+
+    // The key is the tenant and the generated id
+    let loaded = mabat::load_generated::<Ticket>().by_key((7, id)).one(conn).await.unwrap();
+    assert_eq!(loaded, first);
+    assert_eq!(mabat::load_generated::<Ticket>().by_key((8, id)).optional(conn).await.unwrap(), None);
+
+    // Saved again, it is updated; a new comment is inserted and one is removed
+    let mut after = loaded.clone();
+    after.title = "Crash on start".into();
+    after.comments.remove(0);
+    after.comments.push(comment("fixed"));
+    mabat::save_changes(&loaded, &mut after, conn).await.unwrap();
+    let saved = mabat::load_generated::<Ticket>().by_key((7, id)).one(conn).await.unwrap();
+    assert_eq!(saved, after);
+    assert_eq!(saved.comments.iter().map(|c| c.body.as_str()).collect::<Vec<_>>(), ["me too", "fixed"]);
+    mabat::save(&mut after, conn).await.unwrap();
+    assert_eq!(mabat::load_generated::<Ticket>().filter_by(|t| t.tenant.eq(7)).count(conn).await.unwrap(), 1);
+
+    // Many at once: the new ones are inserted and get their ids
+    let mut tickets =
+        vec![after, Ticket { tenant: 7, id: None, title: "Slow".into(), comments: vec![comment("how slow?")] }];
+    mabat::save_all(&mut tickets, conn).await.unwrap();
+    assert!(tickets[1].id.is_some() && tickets[1].comments[0].id.is_some());
+    let all = mabat::load_generated::<Ticket>().filter_by(|t| t.tenant.eq(7)).order_by("id").all(conn).await.unwrap();
+    assert_eq!(all, tickets);
+}
+
+/// The tables of [`generated`]: how a column is generated differs between the databases.
+const TICKETS_POSTGRES: &str = "
+CREATE TABLE ticket (tenant BIGINT NOT NULL, id BIGINT GENERATED BY DEFAULT AS IDENTITY, title TEXT NOT NULL,
+    PRIMARY KEY (tenant, id));
+CREATE TABLE ticket_comment (id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, tenant BIGINT NOT NULL,
+    ticket_id BIGINT NOT NULL, body TEXT NOT NULL, FOREIGN KEY (tenant, ticket_id) REFERENCES ticket (tenant, id));";
+const TICKETS_MYSQL: &str = "
+CREATE TABLE ticket (tenant BIGINT NOT NULL, id BIGINT NOT NULL AUTO_INCREMENT, title VARCHAR(50) NOT NULL,
+    PRIMARY KEY (tenant, id), KEY (id));
+CREATE TABLE ticket_comment (id BIGINT AUTO_INCREMENT PRIMARY KEY, tenant BIGINT NOT NULL,
+    ticket_id BIGINT NOT NULL, body VARCHAR(50) NOT NULL, FOREIGN KEY (tenant, ticket_id) REFERENCES ticket (tenant, id));";
+// SQLite generates only a column that is the whole primary key: the composite key is unique
+const TICKETS_SQLITE: &str = "
+CREATE TABLE ticket (id INTEGER PRIMARY KEY, tenant BIGINT NOT NULL, title TEXT NOT NULL, UNIQUE (tenant, id));
+CREATE TABLE ticket_comment (id INTEGER PRIMARY KEY, tenant BIGINT NOT NULL, ticket_id BIGINT NOT NULL,
+    body TEXT NOT NULL, FOREIGN KEY (tenant, ticket_id) REFERENCES ticket (tenant, id));";
+
+/// Lines and their allocations as a graph that is saved: the entities have fields for their keys.
+#[derive(View, Debug)]
+#[view(table = "order_line", key = "order_id, line_no")]
+struct LineEntity {
+    order_id: i64,
+    line_no: i32,
+    product: String,
+    quantity: i32,
+    #[view(child(fk = "order_id, line_no", order_by = "seq"))]
+    allocations: Vec<Ref<AllocationEntity>>,
+}
+
+/// Its reference to its line is by two columns of its own key: they are written once.
+#[derive(View, Debug)]
+#[view(table = "allocation", key = "order_id, line_no, seq")]
+struct AllocationEntity {
+    order_id: i64,
+    line_no: i32,
+    seq: i32,
+    warehouse: String,
+    #[view(to_one(fk = "order_id, line_no"))]
+    line: Ref<LineEntity>,
+}
+
+/// A graph of entities with composite keys is saved, whole and only what changed.
+async fn graph_saves<C: Conn>(conn: &mut C)
+where
+    C::Backend: Send,
+    <C::Backend as sqlx::Database>::Connection: Send,
+    LineEntity: ViewEncoder<C::Backend> + Send + Sync,
+    AllocationEntity: ViewEncoder<C::Backend> + Send + Sync,
+    KeyedAllocation: ViewEncoder<C::Backend>,
+    LineKey: ViewEncoder<C::Backend>,
+{
+    let load = || mabat::load_generated::<LineEntity>().by_key((1, 2));
+    let mut graph = load().graph(conn).await.unwrap();
+    let line = graph.root_refs()[0];
+    let before = graph.get(line).allocations.len();
+
+    // A changed entity, and a new one that references it and is in its collection
+    graph.get_mut(line).quantity = 21;
+    let west = AllocationEntity { order_id: 1, line_no: 2, seq: 9, warehouse: "west".into(), line };
+    let west = graph.insert(west);
+    graph.get_mut(line).allocations.push(west);
+    mabat::save_graph(&mut graph, conn).await.unwrap();
+
+    let saved = load().graph(conn).await.unwrap();
+    let root = saved.root().unwrap();
+    assert_eq!(root.quantity, 21);
+    let allocations: Vec<&AllocationEntity> = root.allocations(&saved).collect();
+    assert_eq!(allocations.len(), before + 1);
+    assert_eq!(allocations.last().map(|a| (a.seq, a.warehouse.as_str())), Some((9, "west")));
+
+    // Only what changed: the new allocation moves to another warehouse
+    let mut graph = load().graph(conn).await.unwrap();
+    let last = *graph.root().unwrap().allocations.last().unwrap();
+    graph.get_mut(last).warehouse = "north".into();
+    mabat::save_graph_changes(&mut graph, conn).await.unwrap();
+    let saved = load().graph(conn).await.unwrap();
+    let root = saved.root().unwrap();
+    assert_eq!(root.allocations(&saved).last().map(|a| a.warehouse.as_str()), Some("north"));
+    assert_eq!(root.quantity, 21);
+
+    // The same reference in a plain view: the columns it shares with the key are written once
+    let mut plain = mabat::load_generated::<KeyedAllocation>().by_key((1, 2, 9)).one(conn).await.unwrap();
+    assert_eq!(plain.line, LineKey { order_id: 1, line_no: 2 });
+    plain.warehouse = "south".into();
+    mabat::save(&mut plain, conn).await.unwrap();
+    let after = mabat::load_generated::<KeyedAllocation>().by_key((1, 2, 9)).one(conn).await.unwrap();
+    assert_eq!(after, plain);
+    assert!(mabat::delete::<KeyedAllocation, _>((1, 2, 9), conn).await.unwrap());
+}
+
+/// An allocation with fields for its key and a reference to its line by two columns of it.
+#[derive(View, Debug, PartialEq, Clone)]
+#[view(table = "allocation", key = "order_id, line_no, seq")]
+struct KeyedAllocation {
+    order_id: i64,
+    line_no: i32,
+    seq: i32,
+    warehouse: String,
+    #[view(to_one(fk = "order_id, line_no"))]
+    line: LineKey,
 }
 
 /// Streams and graphs, before anything is saved.
@@ -360,6 +608,29 @@ where
     assert_eq!(line(2, 2).one(conn).await.unwrap().quantity, 70);
     assert_eq!(line(1, 2).one(conn).await.unwrap().allocations, [allocation(1, 2, 1, "south")]);
 
+    // New and existing values in one batch, by table: rows updated from a table of values
+    // joined on both columns of the key, rows inserted, their allocations and their links
+    let load = mabat::load_generated::<Line>().by_keys([(1, 1), (2, 1)]).order_by("line_no");
+    let mut batch = load.order_by("order_id").all(conn).await.unwrap();
+    batch[0].allocations.clear();
+    batch[0].quantity = 99;
+    batch[1].tags.clear();
+    batch[1].allocations.push(allocation(2, 1, 2, "west"));
+    batch.push(Line {
+        order_id: 2,
+        line_no: 3,
+        product: "axle".into(),
+        quantity: 2,
+        allocations: vec![allocation(2, 3, 1, "east"), allocation(2, 3, 2, "south")],
+        tags: vec![Tag { id: 2, name: "heavy".into() }],
+    });
+    mabat::save_all(&mut batch, conn).await.unwrap();
+    for saved in &batch {
+        assert_eq!(&line(saved.order_id, saved.line_no).one(conn).await.unwrap(), saved);
+    }
+    assert_eq!(line(1, 2).one(conn).await.unwrap().allocations.len(), 1, "other lines keep their allocations");
+    assert!(mabat::delete::<Line, _>((2, 3), conn).await.unwrap());
+
     // A reference by two columns writes both, or NULLs
     let mut shipment = mabat::load_generated::<Shipment>().by_key(3).one(conn).await.unwrap();
     shipment.line = Some(LineKey { order_id: 2, line_no: 2 });
@@ -471,8 +742,12 @@ async fn sqlite() {
     conn.execute(SCHEMA).await.unwrap();
     registry!(sqlx::Sqlite, &mut conn, ROWS);
     streams_and_graphs(&mut conn).await;
+    recursion(&mut conn).await;
     scenario(&mut conn).await;
     variants(&mut conn).await;
+    graph_saves(&mut conn).await;
+    conn.execute(TICKETS_SQLITE).await.unwrap();
+    generated(&mut conn).await;
 
     // A pool needs a file: in-memory databases are one per connection
     let file = mabat_e2e::TempFile(std::env::temp_dir().join(format!("mabat-composite-{}.db", std::process::id())));
@@ -501,6 +776,7 @@ async fn postgres() {
     // An array for each column of the key, unnested into rows
     registry!(sqlx::Postgres, &mut conn, "(a.order_id, a.line_no) IN (SELECT * FROM unnest($1::int8[], $2::int4[]))");
     streams_and_graphs(&mut conn).await;
+    recursion(&mut conn).await;
     // In one shared snapshot, or each query seeing what is committed
     let search_path = format!("SET search_path TO \"{schema}\"");
     let pool = sqlx::postgres::PgPoolOptions::new()
@@ -516,6 +792,9 @@ async fn postgres() {
     pool.close().await;
     scenario(&mut conn).await;
     variants(&mut conn).await;
+    graph_saves(&mut conn).await;
+    conn.execute(TICKETS_POSTGRES).await.unwrap();
+    generated(&mut conn).await;
     conn.execute(AssertSqlSafe(format!("DROP SCHEMA \"{schema}\" CASCADE"))).await.unwrap();
 }
 
@@ -532,6 +811,7 @@ async fn mysql() {
     conn.execute(SCHEMA).await.unwrap();
     registry!(sqlx::MySql, &mut conn, ROWS);
     streams_and_graphs(&mut conn).await;
+    recursion(&mut conn).await;
     let options: sqlx::mysql::MySqlConnectOptions = url.parse().unwrap();
     let pool = sqlx::mysql::MySqlPoolOptions::new().max_connections(3).connect_with(options.database(&database));
     let pool = pool.await.unwrap();
@@ -539,6 +819,9 @@ async fn mysql() {
     pool.close().await;
     scenario(&mut conn).await;
     variants(&mut conn).await;
+    graph_saves(&mut conn).await;
+    conn.execute(TICKETS_MYSQL).await.unwrap();
+    generated(&mut conn).await;
     conn.execute(AssertSqlSafe(format!("DROP DATABASE `{database}`"))).await.unwrap();
 }
 

@@ -173,8 +173,12 @@ let lines = mabat.load::<OrderLine>().by_keys([(7, 1), (7, 2), (9, 1)]).all(&mut
   one column while its own key is composite: an order's lines by `order_id`.
 - **Saving** works by all the columns of the key. An element whose own key contains its parent's, such as an
   allocation keyed by `(order_id, line_no, seq)`, has fields for those columns: give them the parent's values.
-- **Not supported:** a composite key the database generates, `recursive = "cte"` (use `depth = n`), and saving
-  such entities in a graph. `save_all` saves them one by one ([MPA-NOT-11](../../spec/mpa/#mpa-not-11)).
+- **One generated column.** The database can generate one column of the key, such as the `id` of
+  `key = "tenant, id"`: mark its field `#[view(generated)]`, an `Option`, and the application assigns the others
+  ([MPA-WRITE-13](../../spec/mpa/#mpa-write-13)).
+- **Everything else works as with one column:** recursive trees and chains, graphs, `save_all` and
+  `save_graph`. Not supported: two generated columns in one key, and a foreign key of only some of the key's
+  columns ([MPA-NOT-11](../../spec/mpa/#mpa-not-11)).
 
 ## How fields are read
 

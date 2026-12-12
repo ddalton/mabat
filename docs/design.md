@@ -960,20 +960,26 @@ shape. Comparing each column with its own array alone would select the combinati
   with casts, since nothing else in its SQL may type them. The checks require a parameter per key column.
 
 **Writes.** Upserts conflict on all key columns (`ON CONFLICT (a, b)`), updates and deletes match all of them,
-and a reference writes each column of its foreign key, or NULL to each. The key of an element often contains its
-parent's, as `(order_id, line_no, seq)` contains `(order_id, line_no)`, so the element has fields for columns
-that the collection also writes. A column the row already writes is not written again: the field's value is
-used, and has to be the parent's.
+and a reference writes each column of its foreign key, or NULL to each.
 
-**Not built**, each for a reason:
+**A column the database generates.** Sequences and identity columns generate one value, so one column of a
+composite key can be `generated`, as the `id` of `(tenant, id)`. The row carries the values of the other columns;
+the insert returns the generated one, and the two make the key that the rows it owns are written with.
 
-| | Why |
-| --- | --- |
-| A composite key the database generates | Sequences and identity columns generate one value; the application assigns the rest |
-| `recursive = "cte"` | The cycle guard of the recursive query is an array of the keys on the path, which would be an array of rows, different on each database. `depth = n` works: each level is an ordinary query by keys |
-| `save_graph` of entities with composite keys | The graph writer resolves each reference to one key value and one column; it refuses such an entity with an error |
-| Batched `save_all` | The table-of-values `UPDATE` joins on one key column. Values with composite keys are saved one by one, in the same transaction |
-| A foreign key of only some of the key's columns | It would not identify a row |
+**Recursive queries.** The tree of a `WITH RECURSIVE` query carries a column per key column (`k0`, `k1`), and its
+cycle guard holds each row as one value: `ROW(a, b)` in an array on PostgreSQL, and the columns joined by `/` in
+the text path of MySQL and SQLite.
+
+**Batches and graphs.** `save_all` updates rows from a table of values joined on every key column, and reads the
+keys the update returns as rows. `save_graph` writes each column of a reference from its column of the referenced
+entity's key.
+
+**A column is written once.** The key of an element often contains its parent's, and a reference can share
+columns with the key of its own row. Where a field and a foreign key hold the same column, the foreign key is
+written after the fields and skips the column: the field's value is used.
+
+**Not built:** two generated columns in one key, since an insert returns one generated value on MySQL; and a
+foreign key of only some of the key's columns, which would not identify a row.
 
 ## 16. Crate layout
 

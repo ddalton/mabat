@@ -158,6 +158,16 @@ fn key_exprs(source: &str, columns: &str, dialect: Dialect) -> Vec<String> {
     crate::columns(columns).map(|column| format!("{source}.{}", dialect.quote(column))).collect()
 }
 
+/// The columns of the tree of a recursive query that hold a key: `k`, or `k0`, `k1`, … for a
+/// composite key.
+fn tree_columns(name: &str, parts: usize, dialect: Dialect) -> Vec<String> {
+    if parts == 1 {
+        vec![dialect.quote(name)]
+    } else {
+        (0..parts).map(|i| dialect.quote(&format!("{name}{i}"))).collect()
+    }
+}
+
 /// Each of `left` equals the one of `right` at its position.
 fn equal(left: &[String], right: &[String]) -> String {
     left.iter().zip(right).map(|(l, r)| format!("{l} = {r}")).collect::<Vec<_>>().join(" AND ")
@@ -348,47 +358,51 @@ pub fn render(plan: &QueryPlan, root: &RootOptions, render: &Render) -> String {
     let dialect = render.dialect;
     let q = |ident: &str| render.quote(ident);
     let table = dialect.quote_table(plan.shape.table);
-    // The columns of the key; a recursive query has a key of one column
     let keys = key_exprs(TABLE_ALIAS, plan.shape.key_column, dialect);
-    let key = q(crate::columns(plan.shape.key_column).next().unwrap_or_default());
     let mut sql = String::new();
     if let Some(cte) = &plan.cte {
         // All levels of a recursive collection or chain of references: the keys of the rows,
         // then their columns, each row once even if it is reached from several keys. The path
         // of keys stops the recursion at cycles in the data.
         let tree = q(TREE);
-        let (k, path, depth) = (q("k"), q("path"), q("depth"));
-        let row_key = format!("{TABLE_ALIAS}.{key}");
-        let (anchor_path, next_path, not_on_path) = dialect.path(&row_key, &format!("{TREE_ALIAS}.{path}"));
+        let (path, depth) = (q("path"), q("depth"));
+        let (ks, ns) = (tree_columns("k", keys.len(), dialect), tree_columns("n", keys.len(), dialect));
+        let in_tree = |names: &[String]| -> Vec<String> { names.iter().map(|n| format!("{TREE_ALIAS}.{n}")).collect() };
+        // What the path holds for each row: its key, or the columns of a composite key as one value
+        let element = match (&keys[..], dialect) {
+            ([key], _) => key.clone(),
+            (_, Dialect::Postgres) => format!("ROW({})", keys.join(", ")),
+            (_, Dialect::Sqlite) => keys.join(" || '/' || "),
+            (_, Dialect::MySql) => format!("CONCAT({})", keys.join(", '/', ")),
+        };
+        let (anchor_path, next_path, not_on_path) = dialect.path(&element, &format!("{TREE_ALIAS}.{path}"));
         let limit = cte.depth.map(|limit| format!(" AND {TREE_ALIAS}.{depth} < {limit}")).unwrap_or_default();
+        let select_keys: Vec<String> = keys.iter().zip(&ks).map(|(key, k)| format!("{key} AS {k}")).collect();
         // A collection starts at the rows referencing the parent keys and goes on to the rows
         // referencing those; a chain of references starts at the rows with the keys and goes
         // on to the rows they reference, whose keys the tree carries as `n`
         let (anchor_keys, next, select_next, carry_next) = match (cte.follow, &plan.link) {
             (Some(follow), _) => {
-                let n = q("n");
-                let follow = format!("{TABLE_ALIAS}.{}", q(follow));
-                (
-                    render.keys_condition(std::slice::from_ref(&row_key)),
-                    format!("{row_key} = {TREE_ALIAS}.{n}"),
-                    format!(", {follow} AS {n}"),
-                    format!(", {follow}"),
-                )
+                let follow = key_exprs(TABLE_ALIAS, follow, dialect);
+                let select: Vec<String> = follow.iter().zip(&ns).map(|(f, n)| format!(", {f} AS {n}")).collect();
+                let carry: Vec<String> = follow.iter().map(|f| format!(", {f}")).collect();
+                (render.keys_condition(&keys), equal(&keys, &in_tree(&ns)), select.concat(), carry.concat())
             }
             (None, Link::Child { fk, .. }) => {
-                let fk = format!("{TABLE_ALIAS}.{}", q(fk));
-                let anchor = render.keys_condition(std::slice::from_ref(&fk));
-                (anchor, format!("{fk} = {TREE_ALIAS}.{k}"), String::new(), String::new())
+                let fk = key_exprs(TABLE_ALIAS, fk, dialect);
+                (render.keys_condition(&fk), equal(&fk, &in_tree(&ks)), String::new(), String::new())
             }
             (None, _) => unreachable!("only collections and references are recursive"),
         };
         let _ = write!(
             sql,
-            "WITH RECURSIVE {tree} AS ({clause}SELECT {row_key} AS {k}{select_next}, {anchor_path} AS {path}, \
+            "WITH RECURSIVE {tree} AS ({clause}SELECT {}{select_next}, {anchor_path} AS {path}, \
              1 AS {depth} FROM {table} AS {TABLE_ALIAS} WHERE {anchor_keys}{clause}UNION ALL{clause}\
-             SELECT {row_key}{carry_next}, {next_path}, {TREE_ALIAS}.{depth} + 1 \
+             SELECT {}{carry_next}, {next_path}, {TREE_ALIAS}.{depth} + 1 \
              FROM {table} AS {TABLE_ALIAS} JOIN {tree} AS {TREE_ALIAS} ON {next} \
-             WHERE {not_on_path}{limit}{clause}){clause}"
+             WHERE {not_on_path}{limit}{clause}){clause}",
+            select_keys.join(", "),
+            keys.join(", "),
         );
     }
     // The order of the rows, and for a child query its key column and whether it is paged
@@ -449,11 +463,12 @@ pub fn render(plan: &QueryPlan, root: &RootOptions, render: &Render) -> String {
         );
     }
     if plan.cte.is_some() {
+        let ks = tree_columns("k", keys.len(), dialect);
         let _ = write!(
             sql,
-            "{clause}FROM (SELECT DISTINCT {k} FROM {tree}) AS {TREE_ALIAS} \
-             JOIN {table} AS {TABLE_ALIAS} ON {TABLE_ALIAS}.{key} = {TREE_ALIAS}.{k}",
-            k = q("k"),
+            "{clause}FROM (SELECT DISTINCT {} FROM {tree}) AS {TREE_ALIAS} JOIN {table} AS {TABLE_ALIAS} ON {}",
+            ks.join(", "),
+            equal(&keys, &ks.iter().map(|k| format!("{TREE_ALIAS}.{k}")).collect::<Vec<_>>()),
             tree = q(TREE),
         );
     } else {
