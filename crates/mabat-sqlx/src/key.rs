@@ -8,7 +8,11 @@ use crate::backend::{Backend, KeyKind};
 ///
 /// All integer types are normalized to `i64`, so a foreign key of a different integer
 /// width than the key it references still matches.
+///
+/// More kinds of key may be added, such as the key of several columns: match with a wildcard
+/// arm.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Key {
     Int(i64),
     Text(String),

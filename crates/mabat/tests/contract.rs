@@ -278,28 +278,241 @@ async fn saving_writes_the_foreign_key_of_a_joined_reference() {
     db.drop().await;
 }
 
+/// A task joined in the query of a note, with what the task contains and references: its
+/// owner joined as well, its reviewer by a query, and its notes by a query.
+#[derive(View, Debug, PartialEq)]
+#[view(table = "task")]
+struct TaskOfNote {
+    id: i64,
+    name: String,
+    #[view(to_one(fk = "owner_id", join))]
+    owner: Person,
+    #[view(to_one(fk = "reviewer_id"))]
+    reviewer: Option<PersonName>,
+    #[view(child(fk = "task_id", order_by = "id"))]
+    notes: Vec<Note>,
+}
+
+#[derive(View, Debug, PartialEq)]
+#[view(table = "note")]
+struct NoteWithTask {
+    id: i64,
+    body: String,
+    #[view(to_one(fk = "task_id", join))]
+    task: TaskOfNote,
+}
+
+/// The same views with a query per reference.
+#[derive(View, Debug, PartialEq)]
+#[view(table = "task")]
+struct TaskOfNoteQueried {
+    id: i64,
+    name: String,
+    #[view(to_one(fk = "owner_id"))]
+    owner: Person,
+    #[view(to_one(fk = "reviewer_id"))]
+    reviewer: Option<PersonName>,
+    #[view(child(fk = "task_id", order_by = "id"))]
+    notes: Vec<Note>,
+}
+
+#[derive(View, Debug, PartialEq)]
+#[view(table = "note")]
+struct NoteWithTaskQueried {
+    id: i64,
+    body: String,
+    #[view(to_one(fk = "task_id"))]
+    task: TaskOfNoteQueried,
+}
+
+#[tokio::test]
+async fn a_joined_view_loads_what_it_contains_and_references() {
+    let Some(mut db) = setup("contract_join_nested").await else { return };
+
+    // The note's query joins the task and the task's owner; the reviewer and the notes of the
+    // task are queries below it
+    let plan: QueryPlan = mabat::plan::<NoteWithTask>().unwrap();
+    assert_eq!(plan.query_count(), 3, "{}", plan.explain());
+    assert_eq!(mabat::plan::<NoteWithTaskQueried>().unwrap().query_count(), 5);
+    let sql = mabat::query::select(&plan, &Default::default());
+    assert!(sql.contains("LEFT JOIN \"task\" AS t1 ON t1.\"id\" = t0.\"task_id\""), "{sql}");
+    assert!(sql.contains("LEFT JOIN \"person\" AS t2 ON t2.\"id\" = t1.\"owner_id\""), "{sql}");
+    assert!(sql.contains("t2.\"name\" AS \"task.owner.name\""), "{sql}");
+    let mut names = Vec::new();
+    plan.walk(&mut |query| names.push(query.query_name().to_string()));
+    assert_eq!(names, ["$root", "task.reviewer", "task.notes"]);
+
+    let joined = mabat::load_generated::<NoteWithTask>().order_by("id").all(&mut db.conn).await.unwrap();
+    let queried = mabat::load_generated::<NoteWithTaskQueried>().order_by("id").all(&mut db.conn).await.unwrap();
+    assert_eq!(joined.len(), 3);
+    for (joined, queried) in joined.iter().zip(&queried) {
+        assert_eq!(joined.body, queried.body);
+        assert_eq!((joined.task.id, &joined.task.name), (queried.task.id, &queried.task.name));
+        assert_eq!(joined.task.owner, queried.task.owner);
+        assert_eq!(joined.task.reviewer, queried.task.reviewer);
+        assert_eq!(joined.task.notes, queried.task.notes);
+    }
+    assert_eq!(joined[0].task.owner.name, "Ada");
+    assert_eq!(joined[0].task.reviewer, Some(PersonName { name: "Grace".into() }));
+    assert_eq!(joined[0].task.notes.len(), 2);
+    assert_eq!(joined[2].task.reviewer, None);
+
+    // As JSON, and with a selection that leaves the queries below the join out
+    let json = mabat::load_generated::<NoteWithTask>().by_key(3_i64).json(&mut db.conn).await.unwrap();
+    assert_eq!(
+        json,
+        [json!({ "id": 3, "body": "third", "task": {
+            "id": 2, "name": "Build", "owner": { "id": 2, "name": "Grace" }, "reviewer": null,
+            "notes": [{ "body": "third" }]
+        } })]
+    );
+    let selection = mabat::Selection::parse("body task { name owner { name } }").unwrap();
+    let load = mabat::load_generated::<NoteWithTask>().by_key(1_i64).select(selection);
+    let json = load.json(&mut db.conn).await.unwrap();
+    assert_eq!(json, [json!({ "body": "first", "task": { "name": "Plan", "owner": { "name": "Ada" } } })]);
+
+    // The checks pass, and the queries below the join are overridden by their names
+    let report = Mabat::builder().register::<NoteWithTask>().check(&mut db.conn).await.unwrap();
+    assert!(report.is_ok(), "{report}");
+    let tuned = "[query.\"task.notes\"]\nsql = '''SELECT n.id AS \"$key\", n.task_id AS \"$parent\", \
+                 upper(n.body) AS \"body\", n.kind AS \"$filter.kind\" FROM note n WHERE n.task_id = ANY($1) \
+                 ORDER BY n.id'''\n";
+    let mabat = Mabat::builder().register::<NoteWithTask>().overrides("NoteWithTask", tuned);
+    let mabat = mabat.build(&mut db.conn).await.unwrap();
+    let note = mabat.load::<NoteWithTask>().by_key(3_i64).one(&mut db.conn).await.unwrap();
+    assert_eq!(note.task.notes, [Note { body: "THIRD".into() }]);
+    let explained = mabat.explain::<NoteWithTask>().unwrap();
+    assert!(explained.contains("task: TaskOfNote joined in this query"), "{explained}");
+    assert!(explained.contains("task.notes: Note (to-many by task_id)"), "{explained}");
+    // A query below the join whose keys are of another kind than the joined key is refused
+    let wrong = "[query.\"task.notes\"]\nsql = '''SELECT n.id AS \"$key\", n.body AS \"$parent\", \
+                 n.body AS \"body\", n.kind AS \"$filter.kind\" FROM note n WHERE n.body = ANY($1)'''\n";
+    let report = Mabat::builder().register::<NoteWithTask>().overrides("NoteWithTask", wrong);
+    let report = report.check(&mut db.conn).await.unwrap();
+    assert!(report.errors().any(|d| d.notes.iter().any(|n| n.contains("the key of the parent query"))), "{report}");
+
+    db.drop().await;
+}
+
 #[test]
-fn a_join_selects_one_row_of_the_referenced_view() {
+fn a_join_that_leads_back_to_itself_is_refused() {
     #[derive(View)]
-    #[view(table = "task")]
+    #[view(table = "person")]
     #[allow(dead_code)]
-    struct WithNotes {
+    struct Chain {
         id: i64,
-        #[view(child(fk = "task_id"))]
-        notes: Vec<Note>,
+        #[view(to_one(fk = "manager_id", join))]
+        manager: Option<Box<Chain>>,
     }
 
-    #[derive(View)]
-    #[view(table = "note")]
-    #[allow(dead_code)]
-    struct NoteOfTask {
-        body: String,
-        #[view(to_one(fk = "task_id", join))]
-        task: WithNotes,
-    }
+    let error = mabat::plan::<Chain>().unwrap_err().to_string();
+    assert!(error.contains("`join` cannot select Chain") && error.contains("leads back"), "{error}");
+}
 
-    let error = mabat::plan::<NoteOfTask>().unwrap_err().to_string();
-    assert!(error.contains("`join` cannot select WithNotes") && error.contains("remove `join`"), "{error}");
+// Typed columns and keys
+
+/// How urgent a ticket is: a PostgreSQL enum, which a filter binds as a custom value.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Urgency {
+    Low,
+    High,
+}
+
+impl sqlx::Type<sqlx::Postgres> for Urgency {
+    fn type_info() -> sqlx::postgres::PgTypeInfo {
+        sqlx::postgres::PgTypeInfo::with_name("urgency")
+    }
+}
+
+impl sqlx::Encode<'_, sqlx::Postgres> for Urgency {
+    fn encode_by_ref(
+        &self,
+        buf: &mut sqlx::postgres::PgArgumentBuffer,
+    ) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
+        let label = match self {
+            Urgency::Low => "low",
+            Urgency::High => "high",
+        };
+        <&str as sqlx::Encode<sqlx::Postgres>>::encode(label, buf)
+    }
+}
+
+impl<'r> sqlx::Decode<'r, sqlx::Postgres> for Urgency {
+    fn decode(value: sqlx::postgres::PgValueRef<'r>) -> Result<Self, sqlx::error::BoxDynError> {
+        match <&str as sqlx::Decode<sqlx::Postgres>>::decode(value)? {
+            "low" => Ok(Urgency::Low),
+            "high" => Ok(Urgency::High),
+            other => Err(format!("unknown urgency {other}").into()),
+        }
+    }
+}
+
+#[derive(View, Debug, PartialEq)]
+#[view(table = "ticket", databases = "postgres", filterable(closed: bool, opened_on: chrono::NaiveDate))]
+struct Ticket {
+    id: i32,
+    title: String,
+    urgency: Urgency,
+    estimate: Option<i64>,
+    #[view(to_one(fk = "owner_id"))]
+    owner: PersonName,
+}
+
+#[tokio::test]
+async fn loads_filter_by_typed_columns() {
+    let Some(mut db) = setup("contract_typed").await else { return };
+    db.execute(
+        "CREATE TYPE urgency AS ENUM ('low', 'high');
+         CREATE TABLE ticket (
+             id INT PRIMARY KEY, title TEXT NOT NULL, urgency urgency NOT NULL, estimate BIGINT,
+             closed BOOLEAN NOT NULL, opened_on DATE NOT NULL, owner_id BIGINT NOT NULL REFERENCES person (id)
+         );
+         INSERT INTO ticket VALUES
+             (1, 'Crash', 'high', 5, false, '2026-01-10', 1),
+             (2, 'Typo', 'low', NULL, false, '2026-02-01', 2),
+             (3, 'Leak', 'high', 8, true, '2026-03-05', 1)",
+    )
+    .await;
+    let mabat = Mabat::builder().register::<Ticket>().build(&mut db.conn).await.unwrap();
+    let titles = |tickets: Vec<Ticket>| tickets.into_iter().map(|t| t.title).collect::<Vec<_>>();
+
+    // Fields by their names, with values of their types; a literal converts as `Into` does
+    let load = mabat.load::<Ticket>().filter_by(|t| t.title.like("%a%") & t.estimate.ge(5)).order_by("id");
+    assert_eq!(titles(load.all(&mut db.conn).await.unwrap()), ["Crash", "Leak"]);
+    let load = mabat.load::<Ticket>().filter_by(|t| t.id.is_in([2, 3]) & t.estimate.is_null());
+    assert_eq!(titles(load.all(&mut db.conn).await.unwrap()), ["Typo"]);
+
+    // A column of a type of the application, here a PostgreSQL enum: one value and a list
+    let load = mabat.load::<Ticket>().filter_by(|t| t.urgency.eq(Urgency::High)).order_by("id");
+    assert_eq!(titles(load.all(&mut db.conn).await.unwrap()), ["Crash", "Leak"]);
+    let load = mabat.load::<Ticket>().filter_by(|t| t.urgency.is_in([Urgency::Low, Urgency::High])).order_by("id");
+    assert_eq!(load.count(&mut db.conn).await.unwrap(), 3);
+    let load = mabat.load::<Ticket>().filter_by(|t| t.urgency.not_in([Urgency::High]));
+    assert_eq!(titles(load.all(&mut db.conn).await.unwrap()), ["Typo"]);
+    assert_eq!(
+        mabat.load::<Ticket>().filter_by(|t| t.urgency.is_in(Vec::<Urgency>::new())).count(&mut db.conn).await.unwrap(),
+        0
+    );
+    // By name: a type that only PostgreSQL binds says so, as other databases may be enabled
+    let custom = col("urgency").ne(mabat::filter::Value::custom_in::<(mabat::filter::Pg,), _>(Urgency::High));
+    assert_eq!(titles(mabat.load::<Ticket>().filter(custom).all(&mut db.conn).await.unwrap()), ["Typo"]);
+
+    // Filterable columns with their types, and the foreign key of a reference
+    let since = chrono::NaiveDate::from_ymd_opt(2026, 2, 1).unwrap();
+    let load = mabat.load::<Ticket>().filter_by(|t| !t.closed.eq(true) & t.opened_on.ge(since));
+    assert_eq!(titles(load.all(&mut db.conn).await.unwrap()), ["Typo"]);
+    let load = mabat.load::<Ticket>().filter_by(|t| t.owner_id.eq(1_i64)).order_by(Ticket::columns().title.name());
+    assert_eq!(titles(load.all(&mut db.conn).await.unwrap()), ["Crash", "Leak"]);
+
+    // The key is of the type of the key field
+    let ticket = mabat.load::<Ticket>().by_key(3).one(&mut db.conn).await.unwrap();
+    assert_eq!((ticket.urgency, ticket.owner.name.as_str()), (Urgency::High, "Ada"));
+    let found = mabat.load::<Ticket>().by_keys([1, 2]).count(&mut db.conn).await.unwrap();
+    assert_eq!(found, 2);
+    let ticket = mabat.load::<Ticket>().by_key_value(mabat::Key::Int(2)).one(&mut db.conn).await.unwrap();
+    assert_eq!(ticket.title, "Typo");
+
+    db.drop().await;
 }
 
 // Tables qualified by a schema

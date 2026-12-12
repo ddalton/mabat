@@ -1,0 +1,7 @@
+error[E0609]: no field `status` on type `&__Columns`
+  --> tests/ui/filter_by_unknown_column.rs:12:71
+   |
+12 |     let _ = mabat::load_generated::<TaskView>().filter_by(|task| task.status.eq("open"));
+   |                                                                       ^^^^^^ unknown field
+   |
+   = note: available fields are: `id`, `name`

@@ -288,6 +288,7 @@ fn bind(
                 Value::Timestamptz(v) => query.bind(v),
                 Value::Timestamp(v) => query.bind(v),
                 Value::Date(v) => query.bind(v),
+                Value::Custom(v) => v.bind(query),
             },
             Bound::List(values) => match values {
                 Values::Bool(v) => query.bind(v),

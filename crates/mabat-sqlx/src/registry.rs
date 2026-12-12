@@ -492,6 +492,12 @@ fn explain_query(out: &mut String, plan: &QueryPlan, overrides: &Overrides, dept
             let _ = writeln!(out, "{indent}  {}", sql::select(plan, &RootOptions::default()));
         }
     }
+    explain_children(out, plan, overrides, depth);
+}
+
+/// The queries of the child fields of `plan`, below the query at `depth`.
+fn explain_children(out: &mut String, plan: &QueryPlan, overrides: &Overrides, depth: usize) {
+    let indent = "  ".repeat(depth);
     for child in &plan.children {
         let field = plan.shape.fields[child.field_index].name;
         match &child.query {
@@ -504,6 +510,7 @@ fn explain_query(out: &mut String, plan: &QueryPlan, overrides: &Overrides, dept
             }
             ChildQuery::Joined(joined) => {
                 let _ = writeln!(out, "{indent}  {field}: {} joined in this query", joined.shape.name);
+                explain_children(out, joined, overrides, depth + 1);
             }
         }
     }

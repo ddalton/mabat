@@ -170,8 +170,14 @@ impl SchemaCheck<'_> {
     /// they match (M0205).
     fn check_link(&self, table: &Table, through: Option<&Table>, key: Option<&Column>, report: &mut Report) {
         let Some(parent) = self.query.parent.map(|p| &self.view.queries[p]) else { return };
-        let Some(parent_table) = self.snapshot.table(&parent.table) else { return };
-        let parent_key = || find(parent_table, &parent.key_column);
+        // The parent rows are those of the parent query's table, or of a reference it joins
+        let join = self.query.parent_join.as_ref();
+        let (parent_table, parent_key_column, prefix) = match join {
+            Some(join) => (join.table.as_str(), join.key_column.as_str(), join.prefix.as_str()),
+            None => (parent.table.as_str(), parent.key_column.as_str(), ""),
+        };
+        let Some(parent_table) = self.snapshot.table(parent_table) else { return };
+        let parent_key = || find(parent_table, parent_key_column);
         let mut pairs = Vec::new();
         match &self.query.link {
             LinkManifest::Root => {}
@@ -185,7 +191,7 @@ impl SchemaCheck<'_> {
                 }
             }
             LinkManifest::ToOne { ref_alias } => {
-                let reference = parent.columns.iter().find(|c| &c.alias == ref_alias);
+                let reference = parent.columns.iter().find(|c| c.alias.strip_prefix(prefix) == Some(ref_alias));
                 let column = reference.and_then(|c| find(parent_table, &c.column));
                 pairs.push(((parent_table, column), (table, key)));
             }

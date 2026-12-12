@@ -99,13 +99,27 @@
     },
     {
       "id": "joined-references",
-      "summary": "To-one references selected by the query of their view, with a LEFT JOIN, instead of a query of their own",
+      "summary": "To-one references selected by the query of their view, with a LEFT JOIN, instead of a query of their own; the referenced view loads its own collections and references below",
       "api": [
         "#[view(to_one(fk, join))]"
       ],
       "rules": [
         "MPA-VIEW-15",
         "MPA-PLAN-6"
+      ]
+    },
+    {
+      "id": "typed-keys-and-filters",
+      "summary": "Keys and filter values checked against the types of the view's fields when the program is compiled",
+      "api": [
+        "Load::by_key",
+        "Load::filter_by",
+        "View::columns",
+        "mabat::filter::Column"
+      ],
+      "rules": [
+        "MPA-LOAD-3",
+        "MPA-LOAD-20"
       ]
     },
     {
@@ -490,11 +504,12 @@
     {
       "name": "filterable",
       "on": "struct",
-      "syntax": "#[view(filterable = \"a, b\")]",
-      "summary": "Columns of the table that loads filter and order by without a field for them",
+      "syntax": "#[view(filterable = \"a, b\")] or #[view(filterable(a: T, b: U))]",
+      "summary": "Columns of the table that loads filter and order by without a field for them, with the types of their values or not",
       "rules": [
         "MPA-VIEW-14",
-        "MPA-LOAD-7"
+        "MPA-LOAD-7",
+        "MPA-LOAD-20"
       ]
     },
     {
@@ -734,7 +749,14 @@
     },
     {
       "api": "Load::by_key / by_keys",
-      "summary": "Load by keys",
+      "summary": "Load by keys of the type of the view's key field",
+      "rules": [
+        "MPA-LOAD-3"
+      ]
+    },
+    {
+      "api": "Load::by_key_value / by_key_values",
+      "summary": "Load by keys of any kind, for code generic over views",
       "rules": [
         "MPA-LOAD-3"
       ]
@@ -742,6 +764,20 @@
     {
       "api": "Load::filter",
       "summary": "Filter the root rows",
+      "rules": [
+        "MPA-LOAD-4"
+      ]
+    },
+    {
+      "api": "Load::filter_by / View::columns",
+      "summary": "Filter the root rows by the view's typed columns",
+      "rules": [
+        "MPA-LOAD-20"
+      ]
+    },
+    {
+      "api": "mabat::filter::Value::custom / custom_in",
+      "summary": "A filter value of any type that SQLx binds",
       "rules": [
         "MPA-LOAD-4"
       ]
@@ -1288,7 +1324,7 @@
     {
       "id": "MPA-NOT-12",
       "section": "12. Not supported",
-      "text": "Joining a reference whose view has collections, references or variant tables of its own (MPA-VIEW-15), and filtering or ordering by the columns of a joined reference."
+      "text": "A `join` reference that leads back to itself (MPA-VIEW-15), and filtering or ordering by the columns of a joined reference."
     }
   ],
   "rules": [
@@ -1390,7 +1426,7 @@
     {
       "id": "MPA-VIEW-14",
       "section": "3.1 Container attributes",
-      "text": "`filterable = \"status, created_at\"` names columns of the view's table that no field holds, but that loads filter and order by (MPA-LOAD-7). The generated queries filter by them without selecting them. An override of a query that takes filters, the root query or a to-many query, MUST select each as `$filter.<column>` (MPA-OVR-3), so that the filters of a load apply whichever SQL runs; the scaffolded SQL of the manifest selects them. The checks require them of overrides (M0102) and find a column that does not exist (M0103, or M0202 against a snapshot). On an embedded struct it is a compile error."
+      "text": "`filterable = \"status, created_at\"` names columns of the view's table that no field holds, but that loads filter and order by (MPA-LOAD-7). The generated queries filter by them without selecting them. An override of a query that takes filters, the root query or a to-many query, MUST select each as `$filter.<column>` (MPA-OVR-3), so that the filters of a load apply whichever SQL runs; the scaffolded SQL of the manifest selects them. The checks require them of overrides (M0102) and find a column that does not exist (M0103, or M0202 against a snapshot). On an embedded struct it is a compile error. `filterable(status: String, created_at: DateTime<Utc>)` names them with the types of their values, which types them in the view's columns (MPA-LOAD-20); both forms MAY be used together."
     },
     {
       "id": "MPA-VIEW-5",
@@ -1415,7 +1451,7 @@
     {
       "id": "MPA-VIEW-15",
       "section": "3.2 Field attributes",
-      "text": "`to_one(fk = \"c\", join)` selects the referenced row in the query of the view that references it, with a `LEFT JOIN`, instead of a query of its own (MPA-PLAN-6): one round trip less for each such reference. The referenced view MUST have only columns and embedded values in its row: a view with collections, references or variant tables of its own fails to plan (`PlanError::UnsupportedJoin`). `join` with `depth`, `recursive` or a `Ref<T>` is a compile error. The field's type, its `Option`, and what `save` writes (the foreign key) are those of MPA-VIEW-8."
+      "text": "`to_one(fk = \"c\", join)` selects the referenced row in the query of the view that references it, with a `LEFT JOIN`, instead of a query of its own (MPA-PLAN-6): one round trip less for each such reference. The referenced view MAY have collections, references and variant tables of its own, which load by queries below the joined row, and `join` references of its own, which the same query joins. A join that leads back to itself (`manager: Option<Box<Employee>>` in `Employee`) fails to plan (`PlanError::UnsupportedJoin`): it has no levels to stop at. `join` with `depth`, `recursive` or a `Ref<T>` is a compile error. The field's type, its `Option`, and what `save` writes (the foreign key) are those of MPA-VIEW-8."
     },
     {
       "id": "MPA-VIEW-9",
@@ -1475,12 +1511,12 @@
     {
       "id": "MPA-LOAD-3",
       "section": "5. Loading",
-      "text": "`by_key` and `by_keys` restrict the root rows to keys. Keys of different types in one load fail with `Error::MixedKeys`; an empty `by_keys` loads nothing without a query."
+      "text": "`by_key` and `by_keys` restrict the root rows to keys; an empty `by_keys` loads nothing without a query. They take the type of the view's key field (`View::Key`: `i64` for `id: i64`, the inner type of a `generated` key), or what converts into it, so a key of another type is a compile error. The key type MUST convert into `mabat::Key`; a view without a field for its key column takes any `Key`. `by_key_value` and `by_key_values` take `Key` values for any view, for code generic over views; with them, keys of different kinds in one load fail with `Error::MixedKeys`."
     },
     {
       "id": "MPA-LOAD-4",
       "section": "5. Loading",
-      "text": "`filter(condition)` restricts the root rows; several calls all apply. Conditions are built with `mabat::filter::col(\"c\")`: `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `is_null`, `is_not_null`, `is_in`, `not_in`, `like`, `ilike`, combined with `&` (`and`), `|` (`or`), `!`, `Condition::all` and `Condition::any`. Every value is a bound parameter."
+      "text": "`filter(condition)` restricts the root rows; several calls all apply. Conditions are built with `mabat::filter::col(\"c\")`: `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `is_null`, `is_not_null`, `is_in`, `not_in`, `like`, `ilike`, combined with `&` (`and`), `|` (`or`), `!`, `Condition::all` and `Condition::any`. Every value is a bound parameter. A value is a `mabat::filter::Value`: its variants convert from booleans, integers, floats, text, UUIDs and chrono dates and times, and `Value::custom(v)` holds a value of any other type that SQLx binds (a decimal, an enum of the application). A list of custom values is compared value by value, not as one array. `Value::custom_in::<D, _>` is for a type that only the databases of the set `D` bind (`(Pg,)`), in a program that enables others."
     },
     {
       "id": "MPA-LOAD-5",
@@ -1558,6 +1594,11 @@
       "text": "`sql(text)` runs `text` as the root query, as an override of it runs (MPA-OVR-3, MPA-OVR-4): for reports and other queries that are not a table, such as aggregates and joins. Its rows are decoded as the view, and the view's collections and references load as usual, by the keys it selects. `bind(name, value)` binds `:name`, a named parameter of the root query's SQL, of `sql` or of a root override; a parameter is a whole `:name` token outside literals, quoted identifiers and comments, not a `::` cast, and MAY appear more than once. Every parameter MUST have a value and every value a parameter, else `Error::Params`. Filters, order, paging, `count` and streams apply to its rows as a subquery. Unlike an override, it is not checked beforehand: a missing alias fails when it runs."
     },
     {
+      "id": "MPA-LOAD-20",
+      "section": "5. Loading",
+      "text": "`filter_by(|c| condition)` restricts the root rows as `filter` does, with the view's columns `c` (`View::Columns`, also `T::columns()`): a field per column of the view's fields, named after the field and typed by it, then its `filterable` columns and the foreign keys of its references under their own names when the name is free. A column that is not there, and a value that does not convert into the column's type, are compile errors. A column whose type `Value` has a variant for is a `Column<T>`; of any other type a `CustomColumn<T, D>`, whose values are bound as custom values on the databases of the view (MPA-LOAD-4); a `filterable` column named without a type, and a foreign key, is an untyped `Col`. The columns of embedded structs, tuple fields and JSON fields are not included."
+    },
+    {
       "id": "MPA-PLAN-1",
       "section": "6. Query planning",
       "text": "A view is loaded by one root query plus one query per to-one reference, per collection and per variant table, at any depth, each batched by the keys of the rows above: never one query per row, and never a join of two collections. A to-one reference marked `join` has no query: its view's query selects it (MPA-PLAN-6)."
@@ -1585,7 +1626,7 @@
     {
       "id": "MPA-PLAN-6",
       "section": "6. Query planning",
-      "text": "A query selects the rows of its `join` references (MPA-VIEW-15) itself: a `LEFT JOIN` of each referenced table on its key and the foreign key, and its columns under the path of the field (`owner.name`; its key as `owner.id`, or `owner.$key` when no field holds it). The foreign key is still selected as `$ref.<field>`. A NULL or dangling foreign key selects NULLs: `None` for an `Option`, `Error::MissingReference` otherwise. The joined view is not a query: it has no name and no override, an override of the query that joins it selects its columns, and filters and orders name only the columns of the query's own table."
+      "text": "A query selects the rows of its `join` references (MPA-VIEW-15) itself: a `LEFT JOIN` of each referenced table on its key and the foreign key, and its columns under the path of the field (`owner.name`; its key as `owner.id`, or `owner.$key` when no field holds it). The foreign key is still selected as `$ref.<field>`. A NULL or dangling foreign key selects NULLs: `None` for an `Option`, `Error::MissingReference` otherwise. The joined view is not a query: it has no name and no override, an override of the query that joins it selects its columns, and filters and orders name only the columns of the query's own table. A joined view's own `join` references are joined by the same query, on the joined table (`owner.team.name`). Its collections, its other references and its variant tables are queries below it, named by their paths (`owner.tasks`) and batched by the keys in the joined columns (`owner.id`, `owner.$ref.team`); an override of them is checked against those columns (MPA-OVR-4)."
     },
     {
       "id": "MPA-OVR-1",
@@ -1840,7 +1881,7 @@
     {
       "id": "MPA-NOT-12",
       "section": "12. Not supported",
-      "text": "Joining a reference whose view has collections, references or variant tables of its own (MPA-VIEW-15), and filtering or ordering by the columns of a joined reference."
+      "text": "A `join` reference that leads back to itself (MPA-VIEW-15), and filtering or ordering by the columns of a joined reference."
     },
     {
       "id": "MPA-SCH-1",
@@ -1855,7 +1896,7 @@
     {
       "id": "MPA-SCH-3",
       "section": "13. Schema snapshots",
-      "text": "The manifest of the views (MPA-OVR-8) records, for each query, its table and key column, the column behind each alias, and the foreign key and link table of each collection, so that views can be checked against a snapshot. It is format 2; manifests of format 1, without them, are still read."
+      "text": "The manifest of the views (MPA-OVR-8) records, for each query, its table and key column, the column behind each alias, and the foreign key and link table of each collection, so that views can be checked against a snapshot. They came with format 2. The format is now 4: format 3 added the table of the columns of a joined reference and the filterable columns, and format 4 the joined reference above a query (MPA-PLAN-6). Manifests of the earlier formats are still read."
     },
     {
       "id": "MPA-SCH-4",

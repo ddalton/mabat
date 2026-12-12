@@ -42,7 +42,7 @@ struct Address {
 | --- | --- | --- |
 | `table = "t"` | The table the view is loaded from | [MPA-VIEW-1](../../spec/mpa/#mpa-view-1) |
 | `key = "c"` | The key column, `id` by default | [MPA-VIEW-2](../../spec/mpa/#mpa-view-2) |
-| `filterable = "a, b"` | Columns loads filter and order by, without a field for them | [MPA-VIEW-14](../../spec/mpa/#mpa-view-14) |
+| `filterable = "a, b"`, `filterable(a: T)` | Columns loads filter and order by, without a field for them | [MPA-VIEW-14](../../spec/mpa/#mpa-view-14) |
 | `embedded` | A struct stored in the columns of the view that contains it | [MPA-VIEW-3](../../spec/mpa/#mpa-view-3) |
 | `databases = "postgres, mysql"` | Limit the databases the view is generated for | [MPA-DB-2](../../spec/mpa/#mpa-db-2) |
 
@@ -63,6 +63,9 @@ struct TaskRow {
     name: String,
 }
 ```
+
+With the types of their values, `filterable(status: String, created_at: DateTime<Utc>)`, they are typed in
+[`filter_by`](../loading/#typed-columns) as the columns of fields are.
 
 An embedded struct may be generic over types, for values that recur with different types: each use is a shape of
 its own ([MPA-VIEW-4](../../spec/mpa/#mpa-view-4)).
@@ -103,9 +106,11 @@ A field typed by a parameter is a column or another embedded struct, and its typ
   [recursive](../collections/#chains-of-parents).
 - **`to_one(fk = "c", join)`** selects the referenced row in this view's own query, with a `LEFT JOIN`, instead
   of a query of its own: one round trip less for each such reference, which is what counts when the database is
-  on a network. It is for references to plain rows, such as an author or a category: the referenced view has only
-  columns and embedded values ([MPA-VIEW-15](../../spec/mpa/#mpa-view-15)). An override of the query selects the
-  joined columns under the field's path, `owner.name`.
+  on a network ([MPA-VIEW-15](../../spec/mpa/#mpa-view-15)). An override of the query selects the joined columns
+  under the field's path, `owner.name`. The referenced view can join references of its own, which the same query
+  joins (`owner.team.name`), and can have collections and other references, which load by queries below the
+  joined row, named `owner.tasks`. Only a join that leads back to itself, such as an employee's manager, is
+  refused: load that with [`depth`](../collections/#chains-of-parents).
 - **`child(fk = "c")`** is a to-many collection, described in [Collections and recursion](../collections/).
 - **`version`** marks an integer column for [optimistic locking](../writing/#optimistic-locking).
 

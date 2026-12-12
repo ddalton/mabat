@@ -40,12 +40,15 @@ pub use error::Error;
 pub use generic::GenericColumn;
 pub use graph::{Graph, Ref};
 pub use key::Key;
+#[doc(hidden)]
 pub use node::Node;
 pub use overrides::Origin;
 pub use pooled::Pooled;
 pub use registry::{Builder, Mabat, OnInvalid, Reloaded, ShadowSummary, scaffold};
 pub use report::{Diagnostic, Report, Severity};
-pub use write::{EmbeddedEncoder, RowWrite, ViewEncoder, Written};
+pub use write::{EmbeddedEncoder, ViewEncoder};
+#[doc(hidden)]
+pub use write::{RowWrite, Written};
 
 /// A view: a type whose values are loaded from a table, together with their embedded
 /// structs, to-one references and to-many collections.
@@ -53,24 +56,45 @@ pub use write::{EmbeddedEncoder, RowWrite, ViewEncoder, Written};
 /// Implemented by `#[derive(View)]`, together with [`ViewDecoder`] for each enabled
 /// database.
 pub trait View: Sized + Send + Sync + 'static {
+    /// The type of the view's key field, which [`Load::by_key`] takes: `i64` for `id: i64`.
+    /// [`Key`], for any kind of key, when the view has no field for its key column.
+    type Key;
+
+    /// The columns of the view's table that loads filter by, each with the type of its
+    /// values: a struct with a field per column, see [`View::columns`].
+    type Columns;
+
+    /// The columns that loads filter by, as [`filter::Column`] values that
+    /// [`Load::filter_by`] passes: the columns of the view's fields, under the names of the
+    /// fields, and its `filterable` columns and foreign keys, under their own names.
+    fn columns() -> Self::Columns;
+
     /// The static description of the view.
     fn shape() -> &'static ViewShape;
 }
 
 /// Decoding a view from the rows of a database. Implemented by `#[derive(View)]` for each
 /// database whose feature is enabled.
+///
+/// Use it as a bound, `T: ViewDecoder<B>`, in code that is generic over views. Its methods are
+/// what the derive generates for Mabat to call: they are not part of the API and change
+/// without notice.
 pub trait ViewDecoder<B: Backend>: View {
     /// Decode a value from a row of the view's query and the rows of its child queries.
+    #[doc(hidden)]
     fn decode(row: &B::Row, node: &Node<B>) -> Result<Self, Error>;
 
     /// Describe the Rust types of the view's columns, to check queries against them.
+    #[doc(hidden)]
     fn describe(description: &mut Description<B>);
 
     /// Visit the rows of a query for a graph: store them in the graph as entities of this
     /// view if `entity`, and visit the rows of the child fields.
+    #[doc(hidden)]
     fn decode_graph(node: &Node<B>, graph: &mut graph::GraphBuilder, entity: bool) -> Result<(), Error>;
 
     /// Decode the loaded fields of a value as a JSON object, see [`Load::json`].
+    #[doc(hidden)]
     fn decode_json(row: &B::Row, node: &Node<B>) -> Result<serde_json::Value, Error>;
 }
 
@@ -83,17 +107,21 @@ pub trait Embedded: Sized + Send {
     fn shape() -> &'static EmbeddedShape;
 }
 
-/// Decoding an embedded value from the rows of a database.
+/// Decoding an embedded value from the rows of a database. Its methods are what the derive
+/// generates for Mabat to call: they are not part of the API.
 pub trait EmbeddedDecoder<B: Backend>: Embedded {
     /// Decode a value from the columns whose aliases start with `prefix`. `field_index` is
     /// the index of the view's field that holds the value, to find the rows of variant
     /// tables.
+    #[doc(hidden)]
     fn decode_embedded(row: &B::Row, node: &Node<B>, prefix: &str, field_index: usize) -> Result<Self, Error>;
 
     /// Describe the Rust types of the columns, whose aliases start with `prefix`.
+    #[doc(hidden)]
     fn describe_embedded(description: &mut Description<B>, prefix: &str, field_index: usize);
 
     /// Decode a value as JSON, from the columns whose aliases start with `prefix`.
+    #[doc(hidden)]
     fn decode_embedded_json(
         row: &B::Row,
         node: &Node<B>,
@@ -475,15 +503,43 @@ impl<T: View> Load<T, Typed> {
 }
 
 impl<T: View, M> Load<T, M> {
-    /// Load the value with the given key.
-    pub fn by_key(mut self, key: impl Into<Key>) -> Self {
-        self.keys.get_or_insert_with(Vec::new).push(key.into());
+    /// Load the value with the given key, of the type of the view's key field: a key of
+    /// another type does not compile.
+    ///
+    /// ```ignore
+    /// // `TaskView` has `id: i64`
+    /// let task = mabat::load_generated::<TaskView>().by_key(7).one(&mut conn).await?;
+    /// ```
+    ///
+    /// A view without a field for its key column takes any [`Key`]. Code that is generic over
+    /// views loads with [`Load::by_key_value`].
+    pub fn by_key(self, key: impl Into<T::Key>) -> Self
+    where
+        T::Key: Into<Key>,
+    {
+        self.by_key_value(key.into().into())
+    }
+
+    /// Load the values with the given keys, of the type of the view's key field.
+    pub fn by_keys<K: Into<T::Key>>(self, keys: impl IntoIterator<Item = K>) -> Self
+    where
+        T::Key: Into<Key>,
+    {
+        self.by_key_values(keys.into_iter().map(|key| key.into().into()))
+    }
+
+    /// Load the value with the given key, whatever the type of the view's key field: for code
+    /// that is generic over views. A key of another kind than the key column's fails when the
+    /// load runs, with [`Error::MixedKeys`] or an error of the database.
+    pub fn by_key_value(mut self, key: Key) -> Self {
+        self.keys.get_or_insert_with(Vec::new).push(key);
         self
     }
 
-    /// Load the values with the given keys.
-    pub fn by_keys<K: Into<Key>>(mut self, keys: impl IntoIterator<Item = K>) -> Self {
-        self.keys.get_or_insert_with(Vec::new).extend(keys.into_iter().map(Into::into));
+    /// Load the values with the given keys, whatever the type of the view's key field, see
+    /// [`Load::by_key_value`].
+    pub fn by_key_values(mut self, keys: impl IntoIterator<Item = Key>) -> Self {
+        self.keys.get_or_insert_with(Vec::new).extend(keys);
         self
     }
 
@@ -526,6 +582,20 @@ impl<T: View, M> Load<T, M> {
             None => condition,
         });
         self
+    }
+
+    /// Only load values whose root row matches a condition on the view's columns, which are
+    /// typed: a column the view does not have, or a value of another type than the column's,
+    /// does not compile. See [`View::columns`].
+    ///
+    /// ```ignore
+    /// let open = mabat.load::<TaskView>()
+    ///     .filter_by(|task| task.status.eq("open") & task.priority.ge(2))
+    ///     .all(&mut conn)
+    ///     .await?;
+    /// ```
+    pub fn filter_by(self, condition: impl FnOnce(&T::Columns) -> filter::Condition) -> Self {
+        self.filter(condition(&T::columns()))
     }
 
     /// Run `sql` as the root query, as an override of it would run, for reports and other
@@ -925,9 +995,9 @@ pub mod __private {
         json_raw, json_to_one,
     };
     pub use crate::node::{
-        MapInsert, children, column, graph_store, graph_visit, map, optional_column, reference, reference_required,
-        references, shared_children, shared_to_one, shared_to_one_required, strict, tag, to_one, to_one_required,
-        unknown_tag, variant,
+        MapInsert, Node, children, column, graph_store, graph_visit, map, optional_column, reference,
+        reference_required, references, shared_children, shared_to_one, shared_to_one_required, strict, tag, to_one,
+        to_one_required, unknown_tag, variant,
     };
     pub use crate::write::{
         ChangeFallback, ChangeProbe, ChangeViaEq, JsonWriteFallback, JsonWriteProbe, JsonWriteViaSerialize,

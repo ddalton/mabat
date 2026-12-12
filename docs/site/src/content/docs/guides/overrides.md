@@ -56,7 +56,8 @@ shadow = true
   loads apply to its rows as they do to the generated query's ([MPA-VIEW-14](../../spec/mpa/#mpa-view-14)). The
   scaffold selects them already, and the checks report one that is missing.
 - A query that [joins a reference](../views/#fields) selects its columns under the field's path: `owner.name`,
-  and its key as `owner.id` ([MPA-PLAN-6](../../spec/mpa/#mpa-plan-6)).
+  and its key as `owner.id` ([MPA-PLAN-6](../../spec/mpa/#mpa-plan-6)). The collections and references of the
+  joined view are queries of their own, overridden by their names, such as `owner.tasks`.
 - `mabat::scaffold::<TaskView, sqlx::Postgres>()` returns a file with the generated SQL of every query, as a
   starting point.
 

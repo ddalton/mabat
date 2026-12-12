@@ -86,9 +86,14 @@ pub struct Join {
     /// The table of the referenced view, and its key column.
     pub table: &'static str,
     pub key_column: &'static str,
-    /// The column of the query's table that references it.
+    /// The column that references it: a column of the query's table, or of the joined table
+    /// `from`.
     pub fk: &'static str,
-    /// The prefix of the aliases of its columns: the name of the field and a dot.
+    /// The table that holds `fk`, by its index in [`QueryPlan::joins`], when the reference is
+    /// a field of a joined view; `None` for a field of the query's view.
+    pub from: Option<usize>,
+    /// The prefix of the aliases of its columns: the path of the field from the query's view
+    /// and a dot, `owner.` or `owner.team.`.
     pub alias_prefix: String,
 }
 
@@ -143,7 +148,10 @@ pub enum ChildQuery {
     /// By the query of the parent, which joins the table of a to-one reference
     /// ([`QueryPlan::joins`]): the plan says how the referenced rows are decoded, from the
     /// columns whose aliases start with the name of the field. It is not a query, so it has no
-    /// name and no override: an override of the parent query selects its columns.
+    /// name and no override: an override of the parent query selects its columns. The
+    /// collections and references of the referenced view are queries below it as usual, by
+    /// the keys in the joined columns; the references it joins itself are also in
+    /// [`QueryPlan::joins`] of the query.
     Joined(Box<QueryPlan>),
 }
 
@@ -382,6 +390,13 @@ impl QueryPlan {
                                 "a recursive reference or a reference into a graph has a query of its own",
                             ));
                         }
+                        // A join has no levels to repeat: the same field again would join forever
+                        if stack.iter().any(|f| f.entered_by == Some(address(field))) {
+                            return Err(error(
+                                "the referenced view leads back to this reference; remove `join` and add \
+                                 `depth = n` to load it with a query per level",
+                            ));
+                        }
                         let frame = Frame { graph: false, entered_by: Some(address(field)), recursion: None };
                         stack.push(frame);
                         let link = Link::ToOne { ref_alias };
@@ -389,23 +404,31 @@ impl QueryPlan {
                             Self::build_inner(target, field_path.clone(), link, Vec::new(), None, nested, stack);
                         stack.pop();
                         let joined = joined?;
-                        // Only the row of the referenced view is joined: what it references or
-                        // contains would need the keys of the joined rows
-                        if !joined.children.is_empty() {
-                            return Err(error(
-                                "the referenced view has collections, references or variant tables of its own; \
-                                 remove `join` to load it with a query",
-                            ));
-                        }
+                        // The table of the reference, then the tables the referenced view joins
+                        // itself, which follow it
+                        let base = joins.len();
                         let alias_prefix = format!("{}.", field.name);
                         for column in &joined.columns {
                             columns.push(SelectColumn {
                                 alias: format!("{alias_prefix}{}", column.alias),
-                                join: Some(joins.len()),
+                                join: Some(column.join.map_or(base, |nested| base + 1 + nested)),
                                 ..column.clone()
                             });
                         }
-                        joins.push(Join { table: target.table, key_column: target.key_column, fk, alias_prefix });
+                        joins.push(Join {
+                            table: target.table,
+                            key_column: target.key_column,
+                            fk,
+                            from: None,
+                            alias_prefix: alias_prefix.clone(),
+                        });
+                        for nested in &joined.joins {
+                            joins.push(Join {
+                                from: Some(nested.from.map_or(base, |from| base + 1 + from)),
+                                alias_prefix: format!("{alias_prefix}{}", nested.alias_prefix),
+                                ..nested.clone()
+                            });
+                        }
                         children.push(ChildPlan {
                             field_index,
                             variant: None,
@@ -610,12 +633,19 @@ impl QueryPlan {
         if self.path.is_empty() { ROOT_QUERY } else { &self.path }
     }
 
-    /// Visit this query and all queries below it, parents before children.
+    /// Visit this query and all queries below it, parents before children. A joined reference
+    /// is not a query, but the queries below it are visited.
     pub fn walk<'a>(&'a self, visit: &mut impl FnMut(&'a QueryPlan)) {
         visit(self);
+        self.walk_children(visit);
+    }
+
+    fn walk_children<'a>(&'a self, visit: &mut impl FnMut(&'a QueryPlan)) {
         for child in &self.children {
-            if let Some(plan) = child.plan() {
-                plan.walk(visit);
+            match &child.query {
+                ChildQuery::Query(plan) => plan.walk(visit),
+                ChildQuery::Joined(plan) => plan.walk_children(visit),
+                ChildQuery::Repeat { .. } | ChildQuery::Same => {}
             }
         }
     }
@@ -630,7 +660,9 @@ impl QueryPlan {
 
     /// Number of queries in the plan, including this one.
     pub fn query_count(&self) -> usize {
-        1 + self.children.iter().filter_map(ChildPlan::plan).map(QueryPlan::query_count).sum::<usize>()
+        let mut count = 0;
+        self.walk(&mut |_| count += 1);
+        count
     }
 
     /// A readable description of the plan, with the SQL of every query.
@@ -661,7 +693,30 @@ impl QueryPlan {
                 ChildQuery::Joined(plan) => {
                     let field = self.shape.fields[child.field_index].name;
                     let _ = writeln!(out, "{indent}  {field}: {} joined in this query", plan.shape.name);
+                    plan.explain_joined(out, depth + 1);
                 }
+            }
+        }
+    }
+}
+
+impl QueryPlan {
+    /// The queries below a joined reference, for `explain`.
+    fn explain_joined(&self, out: &mut String, depth: usize) {
+        let indent = "  ".repeat(depth);
+        for child in &self.children {
+            let field = self.shape.fields[child.field_index].name;
+            match &child.query {
+                ChildQuery::Query(plan) => plan.explain_inner(out, depth + 1),
+                ChildQuery::Joined(plan) => {
+                    let _ = writeln!(out, "{indent}  {field}: {} joined in this query", plan.shape.name);
+                    plan.explain_joined(out, depth + 1);
+                }
+                ChildQuery::Repeat { up, depth: levels } => {
+                    let _ =
+                        writeln!(out, "{indent}  {field}: repeats the query {up} level(s) up, at most {levels} levels");
+                }
+                ChildQuery::Same => {}
             }
         }
     }
