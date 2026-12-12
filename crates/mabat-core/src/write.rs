@@ -112,7 +112,7 @@ pub const KEY_VALUE: &str = "$key";
 pub const VERSION_VALUE: &str = "$version";
 
 /// Update rows by key from a table of their values: each row has the values of `names`, then
-/// its key, then with `version` its version, which the row must have and which is
+/// its key (a value for each of its columns), then with `version` its version, which the row must have and which is
 /// incremented. On PostgreSQL, `casts` gives the type of each value, so that NULLs, literals
 /// and parameters of other types take the types of their columns. On PostgreSQL and SQLite,
 /// the statement returns the keys of the rows it updated. On PostgreSQL and SQLite,
@@ -127,8 +127,11 @@ pub fn update_rows(
     casts: Option<&[Option<String>]>,
 ) -> String {
     let q = |ident: &str| dialect.quote(ident);
+    let table_name = dialect.quote_table(table);
+    // The columns of the key, and the aliases of their values: `$key`, or `$key.0`, `$key.1`, …
+    let key_columns = key_columns(dialect, key);
     let mut aliases: Vec<String> = names.iter().map(|name| q(name)).collect();
-    aliases.push(q(KEY_VALUE));
+    aliases.extend(crate::part_aliases(KEY_VALUE, key_columns.len()).iter().map(|alias| q(alias)));
     if version.is_some() {
         aliases.push(q(VERSION_VALUE));
     }
@@ -139,28 +142,29 @@ pub fn update_rows(
     };
     let mut set: Vec<String> =
         names.iter().enumerate().map(|(i, name)| format!("{} = {}", q(name), value(i))).collect();
-    let mut on = format!("{}.{} = {}", dialect.quote_table(table), q(key), value(names.len()));
+    let by_key: Vec<String> = key_columns
+        .iter()
+        .enumerate()
+        .map(|(i, column)| format!("{table_name}.{column} = {}", value(names.len() + i)))
+        .collect();
+    let mut on = by_key.join(" AND ");
     if let Some(version) = version {
-        set.push(format!("{0} = {1}.{0} + 1", q(version), dialect.quote_table(table)));
-        let _ = write!(on, " AND {}.{} = {}", dialect.quote_table(table), q(version), value(names.len() + 1));
+        set.push(format!("{0} = {table_name}.{0} + 1", q(version)));
+        let _ = write!(on, " AND {table_name}.{} = {}", q(version), value(names.len() + key_columns.len()));
     }
+    let returning: Vec<String> = key_columns.iter().map(|column| format!("{table_name}.{column}")).collect();
+    let returning = returning.join(", ");
     match dialect {
         Dialect::Postgres => format!(
-            "UPDATE {} SET {} FROM (VALUES {}) AS v ({}) WHERE {on} RETURNING {}.{}",
-            dialect.quote_table(table),
+            "UPDATE {table_name} SET {} FROM (VALUES {}) AS v ({}) WHERE {on} RETURNING {returning}",
             set.join(", "),
             tuples(dialect, rows, casts),
             aliases.join(", "),
-            dialect.quote_table(table),
-            q(key)
         ),
         Dialect::Sqlite => format!(
-            "UPDATE {} SET {} FROM (VALUES {}) AS v WHERE {on} RETURNING {}.{}",
-            dialect.quote_table(table),
+            "UPDATE {table_name} SET {} FROM (VALUES {}) AS v WHERE {on} RETURNING {returning}",
             set.join(", "),
             tuples(dialect, rows, None),
-            dialect.quote_table(table),
-            q(key)
         ),
         Dialect::MySql => {
             // A derived table of SELECTs, whose column types MySQL takes from all the rows
@@ -194,12 +198,11 @@ pub fn update_rows(
 /// Lock the rows of `table` whose `key` is one of `keys` keys, and select their keys; on
 /// SQLite, which locks the whole database for a write, only select them.
 pub fn lock_keys(dialect: Dialect, table: &str, key: &str, keys: usize) -> String {
-    let q = |ident: &str| dialect.quote(ident);
     let select = format!(
         "SELECT {} FROM {} WHERE {}",
-        q(key),
+        key_list(dialect, key),
         dialect.quote_table(table),
-        dialect.keys_condition(&q(key), keys)
+        dialect.key_condition(&key_columns(dialect, key), keys)
     );
     match dialect {
         Dialect::Postgres | Dialect::MySql => format!("{select} FOR UPDATE"),

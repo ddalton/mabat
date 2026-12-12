@@ -45,12 +45,6 @@ impl<T: ViewEncoder<B> + Send + Sync + 'static, B: Backend> EntityWriter<B> for 
 
     fn write(&self, arenas: &Arenas, index: usize) -> Result<RowWrite<B>, Error> {
         let arena = arenas.get(&shape_id(T::shape())).and_then(|a| a.downcast_ref::<Vec<T>>());
-        if mabat_core::column_count(T::shape().key_column) > 1 {
-            return Err(Error::Write {
-                view: T::shape().name,
-                message: "an entity with a composite key cannot be saved in a graph; save it with `save`".to_string(),
-            });
-        }
         arena.expect("the arena of a counted entity")[index].write(false)
     }
 
@@ -299,8 +293,10 @@ where
         }
         for (n, column, target) in patches {
             let shape = types.entities[nodes[n].ty].shape();
-            let sql =
-                statement::update(B::DIALECT, shape.table, shape.key_column, &[(column, ColumnValue::Bound)], None);
+            // The columns of the foreign key, each set to its column of the key
+            let columns: Vec<(String, ColumnValue)> =
+                mabat_core::columns(&column).map(|column| (column.to_string(), ColumnValue::Bound)).collect();
+            let sql = statement::update(B::DIALECT, shape.table, shape.key_column, &columns, None);
             let mut args = B::Arguments::default();
             let encode = |e: sqlx::error::BoxDynError| Error::Write { view: shape.name, message: e.to_string() };
             B::add_key(&mut args, key_of(&keys, target, &nodes, &types)?).map_err(encode)?;
@@ -487,8 +483,11 @@ async fn replace_links<B: Backend>(
     B::execute_args(&mut *conn, sql.clone(), args).await.map_err(|e| query_error(shape, &sql, e))?;
     for (position, element) in elements.into_iter().enumerate() {
         let mut args = B::Arguments::default();
-        let mut columns =
-            vec![(child.fk.to_string(), ColumnValue::Bound), (through.target.to_string(), ColumnValue::Bound)];
+        // The columns of the two foreign keys, each with its column of the key
+        let mut columns: Vec<(String, ColumnValue)> = mabat_core::columns(child.fk)
+            .chain(mabat_core::columns(through.target))
+            .map(|column| (column.to_string(), ColumnValue::Bound))
+            .collect();
         B::add_key(&mut args, &owner).map_err(encode)?;
         B::add_key(&mut args, &element).map_err(encode)?;
         if let Some(column) = child.index {

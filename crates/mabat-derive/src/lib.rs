@@ -1556,17 +1556,25 @@ fn expand_view(
     if let (Some(field), true) = (key_struct, key_field.is_some() || composite.is_some()) {
         return Err(syn::Error::new(field.span, "the columns of the key already have fields; remove `key`"));
     }
-    if let Some(field) =
-        fields.iter().find(|f| f.generated && !matches!(&f.spec, FieldSpec::Column { column } if column == key))
-    {
+    let in_key =
+        |f: &ViewField| matches!(&f.spec, FieldSpec::Column { column } if key_columns.contains(&column.as_str()));
+    if let Some(field) = fields.iter().find(|f| f.generated && !in_key(f)) {
         let message = if key_columns.len() > 1 {
-            "`generated` applies to a key of one column; the application assigns a composite key".to_string()
+            format!("`generated` applies to a field of a column of the key, `{key}`")
         } else {
             format!("`generated` applies to the key field, the field of the key column `{key}`")
         };
         return Err(syn::Error::new(field.span, message));
     }
-    let generated = key_field.is_some_and(|f| f.generated);
+    // The database generates one column of a composite key, the application assigns the others
+    if let Some(field) = fields.iter().filter(|f| f.generated).nth(1) {
+        return Err(syn::Error::new(
+            field.span,
+            "the database generates one column of a key: an insert returns one generated value",
+        ));
+    }
+    let generated_part = composite.as_ref().and_then(|parts| parts.iter().position(|f| f.generated));
+    let generated = key_field.is_some_and(|f| f.generated) || generated_part.is_some();
     let generated_key = if generated {
         quote! {
             fn generated_key() -> bool {
@@ -1603,6 +1611,34 @@ fn expand_view(
             _ => None,
         })
         .collect();
+    // The values of the other columns of a composite key with a generated column, which a new
+    // row needs to make its key once the database has generated that column
+    let set_generated_part = match (&composite, generated_part) {
+        (Some(parts), Some(position)) => {
+            let column = key_columns[position];
+            let values = parts.iter().map(|field| {
+                let ty = &field.ty;
+                let member = match &field.member {
+                    Member::Named(member) => quote! { #member },
+                    Member::Unnamed => {
+                        let index = syn::Index::from(field.name.parse::<usize>().unwrap_or(0));
+                        quote! { #index }
+                    }
+                };
+                if field.generated {
+                    quote! { self.#member.map(::core::convert::Into::into) }
+                } else {
+                    quote! { (&__mabat::__private::KeyProbe::<#ty>::NEW).key(&self.#member) }
+                }
+            });
+            quote! {{
+                #[allow(unused_imports)]
+                use __mabat::__private::{KeyFallback as _, KeyViaInto as _};
+                row.generated_part(#position, #column, ::std::vec![#(#values),*]);
+            }}
+        }
+        _ => quote! {},
+    };
     let key_value = match key_field {
         Some(field) if field.generated => {
             let member = match &field.member {
@@ -1651,7 +1687,12 @@ fn expand_view(
                             quote! { #index }
                         }
                     };
-                    quote! { (&__mabat::__private::KeyProbe::<#ty>::NEW).key(&self.#member) }
+                    if field.generated {
+                        // `None` until the row is inserted
+                        quote! { self.#member.map(::core::convert::Into::into) }
+                    } else {
+                        quote! { (&__mabat::__private::KeyProbe::<#ty>::NEW).key(&self.#member) }
+                    }
                 });
                 quote! {{
                     #[allow(unused_imports)]
@@ -1678,7 +1719,10 @@ fn expand_view(
         }
         None => match &composite {
             Some(parts) => {
-                let types = parts.iter().map(|field| &field.ty);
+                let types = parts.iter().map(|field| match field.generated {
+                    true => generic_argument(&field.ty, "Option").unwrap_or(&field.ty),
+                    false => &field.ty,
+                });
                 quote! { (#(#types,)*) }
             }
             None => quote! { __mabat::Key },
@@ -1755,6 +1799,7 @@ fn expand_view(
                     let row = &mut value;
                     #(#writes)*
                     row.set_key(<Self as __mabat::ViewEncoder<#backend>>::key(self));
+                    #set_generated_part
                     ::core::result::Result::Ok(value)
                 }
 
@@ -1772,6 +1817,7 @@ fn expand_view(
                     let row = &mut value;
                     #(#changes)*
                     row.set_key(<Self as __mabat::ViewEncoder<#backend>>::key(self));
+                    #set_generated_part
                     ::core::result::Result::Ok(value)
                 }
 

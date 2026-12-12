@@ -6,6 +6,21 @@ All notable changes to Mabat are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **A generated column in a composite key.** `#[view(generated)]` on one field of a composite key, such as the
+  `id` of `key = "tenant, id"`: the database generates it, the application assigns the others.
+- **Recursive queries with composite keys.** `recursive = "cte"` on collections and references of views with
+  composite keys, on all three databases.
+- **`save_all` batches values with composite keys** by table, as it does values with a key of one column.
+- **`save_graph` and `save_graph_changes` save entities with composite keys.**
+
+### Changed
+
+- **A column is written once.** Where a field and the foreign key of a reference hold the same column, the value
+  of the field is written, whatever the order of the fields. Foreign keys of references are now written after
+  the fields of a row.
+
 ## [0.3.0] - 2026-12-12
 
 ### Added

@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/ddalton/mabat"
@@ -12,12 +12,12 @@ rust-version = "1.94"
 homepage = "https://ddalton.github.io/mabat/"
 
 [workspace.dependencies]
-mabat-core = { path = "crates/mabat-core", version = "0.3.0" }
-mabat-check = { path = "crates/mabat-check", version = "0.3.0" }
-mabat-derive = { path = "crates/mabat-derive", version = "0.3.0" }
-mabat-sqlx = { path = "crates/mabat-sqlx", version = "0.3.0", default-features = false }
-mabat = { path = "crates/mabat", version = "0.3.0", default-features = false }
-mabat-graphql = { path = "crates/mabat-graphql", version = "0.3.0", default-features = false }
+mabat-core = { path = "crates/mabat-core", version = "0.3.1" }
+mabat-check = { path = "crates/mabat-check", version = "0.3.1" }
+mabat-derive = { path = "crates/mabat-derive", version = "0.3.1" }
+mabat-sqlx = { path = "crates/mabat-sqlx", version = "0.3.1", default-features = false }
+mabat = { path = "crates/mabat", version = "0.3.1", default-features = false }
+mabat-graphql = { path = "crates/mabat-graphql", version = "0.3.1", default-features = false }
 mabat-e2e = { path = "crates/mabat-e2e" }
 
 arc-swap = "1"

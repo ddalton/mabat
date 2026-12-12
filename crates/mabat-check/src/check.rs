@@ -163,7 +163,8 @@ impl SchemaCheck<'_> {
             ];
             self.push(report, Severity::Warning, "M0206", summary, notes);
         }
-        if self.query.generated && key.iter().any(|column| !column.generated) {
+        // Of a composite key, the database generates one column
+        if self.query.generated && !key.iter().any(|column| column.generated) {
             let summary =
                 format!("the key of {} is generated, but the database does not generate {name}", self.query.view);
             let notes = vec![

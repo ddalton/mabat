@@ -25,6 +25,12 @@ pub struct RowWrite<B: Backend> {
     pub(crate) key: Option<Key>,
     /// Whether the database generates the key: a row without one is inserted, and its key read.
     pub(crate) generated: bool,
+    /// For a composite key with a column the database generates: the position of the column
+    /// in the key, its name, and the values of the columns of the key, `None` for it.
+    pub(crate) generated_part: Option<(usize, &'static str, Vec<Option<Key>>)>,
+    /// The foreign keys of the to-one references, written once the fields are, see
+    /// [`RowWrite::write_references`].
+    pub(crate) references: Vec<(String, Option<Key>)>,
     pub(crate) columns: Vec<(String, ColumnValue)>,
     pub(crate) args: B::Arguments,
     /// For [`crate::save_all`]: the bound values of `columns`, in order, kept so that the rows of
@@ -120,6 +126,8 @@ enum Mode {
 #[derive(Debug, Default)]
 pub struct Written {
     pub(crate) key: Option<Key>,
+    /// The value the database generated for a column of a composite key.
+    pub(crate) generated: Option<i64>,
     pub(crate) version: Option<i64>,
     pub(crate) collections: Vec<(usize, Vec<Written>)>,
 }
@@ -139,8 +147,9 @@ impl Written {
     /// The key the database generated for the row, if it was inserted.
     #[doc(hidden)]
     pub fn generated_key(&self) -> Option<i64> {
-        match self.key {
-            Some(Key::Int(key)) => Some(key),
+        match (self.generated, &self.key) {
+            (Some(generated), _) => Some(generated),
+            (None, Some(Key::Int(key))) => Some(*key),
             _ => None,
         }
     }
@@ -159,6 +168,8 @@ impl<B: Backend> RowWrite<B> {
             shape,
             key: None,
             generated: false,
+            generated_part: None,
+            references: Vec::new(),
             columns: Vec::new(),
             args: B::Arguments::default(),
             owned: batch.then(Vec::new),
@@ -209,13 +220,21 @@ impl<B: Backend> RowWrite<B> {
     /// by commas, each as the value of its column of the key.
     pub(crate) fn bind_key(&mut self, column: String, key: Option<&Key>) -> Result<(), Error> {
         let Some(key) = key else {
-            mabat_core::columns(&column).for_each(|column| self.null(column.to_string()));
+            for column in mabat_core::columns(&column) {
+                if !self.writes(column) {
+                    self.null(column.to_string());
+                }
+            }
             return Ok(());
         };
         if key.parts().len() != mabat_core::column_count(&column) {
             return Err(self.error(format!("`{column}` does not have a column for each column of the key {key:?}")));
         }
         for (column, part) in mabat_core::columns(&column).zip(key.parts()) {
+            // A column is written once: a field that holds it keeps its value
+            if self.writes(column) {
+                continue;
+            }
             B::add_key(&mut self.args, part).map_err(|e| self.error(format!("cannot encode `{column}`: {e}")))?;
             if let Some(owned) = &mut self.owned {
                 owned.push(Owned::Key(part.clone()));
@@ -227,13 +246,26 @@ impl<B: Backend> RowWrite<B> {
 
     /// Whether the row, and every row it owns or links, kept its values for a batch.
     pub(crate) fn is_batchable(&self) -> bool {
-        // Rows with composite keys are written one by one
         self.owned.is_some()
             && self.batchable
-            && mabat_core::column_count(self.shape.key_column) == 1
             && self.collections.iter().flat_map(|(_, rows)| rows).all(RowWrite::is_batchable)
             && self.links.iter().flat_map(|(_, rows)| rows).all(RowWrite::is_batchable)
             && self.variants.iter().filter_map(|(_, _, row)| row.as_ref()).all(RowWrite::is_batchable)
+    }
+
+    /// Whether the row writes the column.
+    fn writes(&self, column: &str) -> bool {
+        self.columns.iter().any(|(name, _)| name == column)
+    }
+
+    /// Write the foreign keys of the to-one references, after the fields: a column of a foreign
+    /// key that a field also holds, as a column of a composite key that references the parent
+    /// does, is written once, with the value of the field. Called before the row is saved.
+    pub(crate) fn write_references(&mut self) -> Result<(), Error> {
+        for (fk, key) in std::mem::take(&mut self.references) {
+            self.bind_key(fk, key.as_ref())?;
+        }
+        Ok(())
     }
 
     /// The shape of the row's view.
@@ -258,6 +290,14 @@ impl<B: Backend> RowWrite<B> {
     #[doc(hidden)]
     pub fn generated_key(&mut self) {
         self.generated = true;
+    }
+
+    /// The database generates the column `column` of a composite key, at `position` in the
+    /// key: `parts` are the values of the columns of the key, `None` for a value that is not
+    /// there yet.
+    #[doc(hidden)]
+    pub fn generated_part(&mut self, position: usize, column: &'static str, parts: Vec<Option<Key>>) {
+        self.generated_part = Some((position, column, parts));
     }
 
     /// Write the columns given only, to a row that exists: for [`crate::save_changes`].
@@ -332,7 +372,8 @@ impl<B: Backend> RowWrite<B> {
     /// Write the foreign key of a to-one reference: the key of the referenced value, or NULL.
     #[doc(hidden)]
     pub fn reference(&mut self, fk: &str, key: Option<Key>) -> Result<(), Error> {
-        self.bind_key(fk.to_string(), key.as_ref())
+        self.references.push((fk.to_string(), key));
+        Ok(())
     }
 
     /// The elements of an owned collection, in order.
@@ -685,6 +726,56 @@ impl<T> KeyFallback<T> for &KeyProbe<T> {
     }
 }
 
+/// Insert a row whose key, or one column of whose composite key (`part`), the database
+/// generates. Returns the key of the row and the generated value.
+pub(crate) async fn insert_generated<B: Backend>(
+    conn: &mut B::Connection,
+    shape: &'static ViewShape,
+    part: Option<(usize, &'static str, Vec<Option<Key>>)>,
+    columns: &[(String, ColumnValue)],
+    args: B::Arguments,
+) -> Result<(Key, Option<i64>), Error> {
+    // The column the database generates: the key, or one column of a composite key
+    let returning = part.as_ref().map_or(shape.key_column, |(_, column, _)| column);
+    let sql = statement::insert_generated(B::DIALECT, shape.table, returning, columns);
+    let key = B::insert_generated(&mut *conn, sql.clone(), args).await.map_err(|e| query_error(shape, &sql, e))?;
+    let Some((position, column, mut parts)) = part else { return Ok((key, None)) };
+    // The key of the row: the values the application assigned, and the generated one
+    let generated = match &key {
+        Key::Int(generated) => Some(*generated),
+        _ => None,
+    };
+    parts[position] = Some(key);
+    let parts: Option<Vec<Key>> = parts.into_iter().collect();
+    let parts = parts.ok_or_else(|| Error::Write {
+        view: shape.name,
+        message: format!("the database generates `{column}`, and the other columns of its key have no value"),
+    })?;
+    Ok((Key::Composite(parts.into()), generated))
+}
+
+/// The key in the first `parts` columns of a row: of a statement that selects or returns the
+/// columns of a key. `None` if a column is NULL.
+pub(crate) fn row_key<B: Backend>(
+    row: &B::Row,
+    parts: usize,
+    shape: &'static ViewShape,
+    sql: &str,
+) -> Result<Option<Key>, Error> {
+    let mut key = Vec::with_capacity(parts);
+    for ordinal in 0..parts {
+        let kind = B::key_kind(B::column_type(row, ordinal)).ok_or_else(|| Error::Write {
+            view: shape.name,
+            message: format!("the key column `{}` cannot hold keys", shape.key_column),
+        })?;
+        match B::read_key(row, ordinal, kind).map_err(|e| query_error(shape, sql, e))? {
+            Some(part) => key.push(part),
+            None => return Ok(None),
+        }
+    }
+    Ok(if parts == 1 { key.pop() } else { Some(Key::Composite(key.into())) })
+}
+
 /// Write the columns of a key or a foreign key, one or several separated by commas, as the
 /// values of `key`. A column the row already writes, as a field of a child that holds a column
 /// of its parent's key does, keeps the value of the field.
@@ -734,10 +825,13 @@ where
     B::Connection: Send,
 {
     Box::pin(async move {
+        let mut row = row;
+        row.write_references()?;
         let RowWrite {
             shape,
             key,
             generated,
+            generated_part,
             mut columns,
             mut args,
             collections,
@@ -772,10 +866,9 @@ where
                     columns.push((column.clone(), ColumnValue::Bound));
                     written.version = Some(*current);
                 }
-                let sql = statement::insert_generated(B::DIALECT, shape.table, shape.key_column, &columns);
-                let key = B::insert_generated(&mut *conn, sql.clone(), std::mem::take(&mut args))
-                    .await
-                    .map_err(|e| query_error(shape, &sql, e))?;
+                let args = std::mem::take(&mut args);
+                let (key, generated) = insert_generated::<B>(&mut *conn, shape, generated_part, &columns, args).await?;
+                written.generated = generated;
                 written.key = Some(key.clone());
                 key
             }
@@ -989,19 +1082,7 @@ pub(crate) async fn select_keys<B: Backend>(
         // The columns of the key, in the order they are selected
         let parts = mabat_core::column_count(select);
         for row in &rows {
-            let mut key = Vec::with_capacity(parts);
-            for ordinal in 0..parts {
-                let kind = B::key_kind(B::column_type(row, ordinal)).ok_or_else(|| Error::Write {
-                    view: shape.name,
-                    message: format!("the key column `{select}` cannot hold keys"),
-                })?;
-                key.extend(B::read_key(row, ordinal, kind).map_err(|e| query_error(shape, &sql, e))?);
-            }
-            match key.len() {
-                1 if parts == 1 => found.extend(key),
-                len if len == parts => found.push(Key::Composite(key.into())),
-                _ => {}
-            }
+            found.extend(row_key::<B>(row, parts, shape, &sql)?);
         }
     }
     Ok(found)
