@@ -6,6 +6,8 @@ All notable changes to Mabat are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-11
+
 ### Added
 
 - **Filterable columns.** `#[view(filterable = "status, created_at")]` declares columns of a view's table that

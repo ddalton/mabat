@@ -9,7 +9,7 @@ Typed aggregate reads for Rust, with SQL you can tune without changing code.
 *Mabat* (מבט) is Hebrew for "view": you declare the view of the data you want, and the queries that fill it
 can be tuned separately.
 
-> **Status:** early development, not published yet. Loading is complete on PostgreSQL, MySQL and SQLite:
+> **Status:** early development, published on crates.io; until 1.0, minor versions may change the API. Loading is complete on PostgreSQL, MySQL and SQLite:
 > struct views, enums with data, collections and recursive views, shared and cyclic graphs, overrides checked
 > at startup, concurrent loads on a pool, JSON, selections and a generated GraphQL schema. Saving is complete
 > (M8): `save`, `save_changes`, `delete`, optimistic locking, database-generated keys and saving graphs. The
@@ -603,7 +603,7 @@ In a build script, the same check makes `cargo build` fail when the views no lon
 
 ```toml
 [build-dependencies]
-mabat-check = "0.1"
+mabat-check = "0.2"
 ```
 
 ```rust
@@ -678,6 +678,7 @@ code, point it to one of these and ask it to cite the MPA rules it follows.
 | Saving many values at once, batched by table (`save_all`) | Done (M8) |
 | Checking views against a schema snapshot, from the CLI or a build script | Done |
 | Streaming loads a batch at a time (`stream`, `json_stream`) | Done |
+| Filterable columns, to-one references joined in their view's query, tables qualified by a schema | Done (0.2) |
 
 ## Performance
 
@@ -698,14 +699,14 @@ has the details, and [`benches/orm-comparison`](benches/orm-comparison) runs it.
 
 ```toml
 [dependencies]
-mabat = "0.1"
+mabat = "0.2"
 sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio"] }
 ```
 
 For MySQL or SQLite, enable its feature, with or without `postgres`:
 
 ```toml
-mabat = { version = "0.1", default-features = false, features = ["mysql"] }
+mabat = { version = "0.2", default-features = false, features = ["mysql"] }
 sqlx = { version = "0.9", default-features = false, features = ["mysql", "runtime-tokio"] }
 ```
 
@@ -715,7 +716,7 @@ database decodes, such as a PostgreSQL array or `Decimal` on SQLite. In override
 of a batched query on any database: `= ANY(:keys)` on PostgreSQL, `IN (:keys)` on MySQL and SQLite.
 
 The derive macro also works when the crate is renamed in `Cargo.toml`, for example
-`views = { package = "mabat", version = "0.1" }`.
+`views = { package = "mabat", version = "0.2" }`.
 
 ## Requirements
 
