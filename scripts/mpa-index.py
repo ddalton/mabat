@@ -181,8 +181,8 @@ def check(refs):
 index = {
     "spec": "MPA",
     "name": "Mabat Persistence Architecture",
-    "version": "0.2",
-    "crates": {"mabat": "0.2", "mabat-graphql": "0.2", "mabat-cli": "0.2"},
+    "version": "0.3",
+    "crates": {"mabat": "0.3", "mabat-graphql": "0.3", "mabat-cli": "0.3"},
     "document": "docs/mpa.md",
     "databases": ["postgres", "mysql", "sqlite"],
     "capabilities": [{"id": c, "summary": s, "api": a, "rules": check(r)} for c, s, a, r in capabilities],

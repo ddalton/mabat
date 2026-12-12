@@ -623,7 +623,7 @@ In a build script, the same check makes `cargo build` fail when the views no lon
 
 ```toml
 [build-dependencies]
-mabat-check = "0.2"
+mabat-check = "0.3"
 ```
 
 ```rust
@@ -699,9 +699,9 @@ code, point it to one of these and ask it to cite the MPA rules it follows.
 | Checking views against a schema snapshot, from the CLI or a build script | Done |
 | Streaming loads a batch at a time (`stream`, `json_stream`) | Done |
 | Filterable columns, to-one references joined in their view's query, tables qualified by a schema | Done (0.2) |
-| Keys and filter columns checked against the view's fields when the program is compiled | Done |
-| Joined references that load their own collections and references | Done |
-| Composite keys, as tuples or a struct of the key | Done |
+| Keys and filter columns checked against the view's fields when the program is compiled | Done (0.3) |
+| Joined references that load their own collections and references | Done (0.3) |
+| Composite keys, as tuples or a struct of the key | Done (0.3) |
 
 ## Performance
 
@@ -722,14 +722,14 @@ has the details, and [`benches/orm-comparison`](benches/orm-comparison) runs it.
 
 ```toml
 [dependencies]
-mabat = "0.2"
+mabat = "0.3"
 sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio"] }
 ```
 
 For MySQL or SQLite, enable its feature, with or without `postgres`:
 
 ```toml
-mabat = { version = "0.2", default-features = false, features = ["mysql"] }
+mabat = { version = "0.3", default-features = false, features = ["mysql"] }
 sqlx = { version = "0.9", default-features = false, features = ["mysql", "runtime-tokio"] }
 ```
 
@@ -739,7 +739,7 @@ database decodes, such as a PostgreSQL array or `Decimal` on SQLite. In override
 of a batched query on any database: `= ANY(:keys)` on PostgreSQL, `IN (:keys)` on MySQL and SQLite.
 
 The derive macro also works when the crate is renamed in `Cargo.toml`, for example
-`views = { package = "mabat", version = "0.2" }`.
+`views = { package = "mabat", version = "0.3" }`.
 
 ## Requirements
 
