@@ -15,6 +15,8 @@ use crate::key::Key;
 connection!(Sqlite, SqliteConnection);
 bind_each!(Sqlite);
 
+impl super::sealed::Sealed for Sqlite {}
+
 impl Backend for Sqlite {
     const DIALECT: Dialect = Dialect::Sqlite;
 

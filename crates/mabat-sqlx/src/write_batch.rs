@@ -142,7 +142,7 @@ where
 
         // On PostgreSQL, the types of the columns, to cast the values of the rows updated
         if status.contains(&Status::Existing) && B::DIALECT == Dialect::Postgres && !types.contains_key(shape.table) {
-            let found = B::column_types(&mut *conn, B::DIALECT.quote(shape.table))
+            let found = B::column_types(&mut *conn, B::DIALECT.quote_table(shape.table))
                 .await
                 .map_err(|e| query_error(shape, "", e))?;
             types.insert(shape.table, found);

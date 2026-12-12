@@ -14,6 +14,8 @@ use crate::key::Key;
 connection!(MySql, MySqlConnection);
 bind_each!(MySql);
 
+impl super::sealed::Sealed for MySql {}
+
 impl Backend for MySql {
     const DIALECT: Dialect = Dialect::MySql;
 

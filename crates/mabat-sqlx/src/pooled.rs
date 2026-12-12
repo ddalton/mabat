@@ -61,6 +61,8 @@ impl Pooled<sqlx::Postgres> {
     }
 }
 
+impl<B: Backend> crate::backend::sealed::Sealed for Pooled<B> {}
+
 impl<B: Backend> Conn for Pooled<B> {
     type Backend = B;
 

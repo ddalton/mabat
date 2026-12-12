@@ -40,5 +40,9 @@ pub const INDEX_ALIAS: &str = "$index";
 /// Alias of the column whose value is the key of an element in a map.
 pub const MAP_KEY_ALIAS: &str = "$map_key";
 
+/// Prefix of the alias an override selects a filterable column as, followed by the column name:
+/// a column of the table that no field holds, see [`ViewShape::filterable`].
+pub const FILTER_ALIAS_PREFIX: &str = "$filter.";
+
 /// Prefix of the alias of a to-one foreign key column, followed by the field name.
 pub const REF_ALIAS_PREFIX: &str = "$ref.";

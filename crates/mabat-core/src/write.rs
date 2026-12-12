@@ -61,7 +61,7 @@ pub fn insert_rows(dialect: Dialect, table: &str, names: &[String], rows: &[Vec<
     let q = |ident: &str| dialect.quote(ident);
     let quoted: Vec<String> = names.iter().map(|name| q(name)).collect();
     let tuples = tuples(dialect, rows, None);
-    format!("INSERT INTO {} ({}) VALUES {tuples}", q(table), quoted.join(", "))
+    format!("INSERT INTO {} ({}) VALUES {tuples}", dialect.quote_table(table), quoted.join(", "))
 }
 
 /// Insert rows, or update the rows with the same keys, as [`upsert`] does one.
@@ -124,27 +124,27 @@ pub fn update_rows(
     };
     let mut set: Vec<String> =
         names.iter().enumerate().map(|(i, name)| format!("{} = {}", q(name), value(i))).collect();
-    let mut on = format!("{}.{} = {}", q(table), q(key), value(names.len()));
+    let mut on = format!("{}.{} = {}", dialect.quote_table(table), q(key), value(names.len()));
     if let Some(version) = version {
-        set.push(format!("{0} = {1}.{0} + 1", q(version), q(table)));
-        let _ = write!(on, " AND {}.{} = {}", q(table), q(version), value(names.len() + 1));
+        set.push(format!("{0} = {1}.{0} + 1", q(version), dialect.quote_table(table)));
+        let _ = write!(on, " AND {}.{} = {}", dialect.quote_table(table), q(version), value(names.len() + 1));
     }
     match dialect {
         Dialect::Postgres => format!(
             "UPDATE {} SET {} FROM (VALUES {}) AS v ({}) WHERE {on} RETURNING {}.{}",
-            q(table),
+            dialect.quote_table(table),
             set.join(", "),
             tuples(dialect, rows, casts),
             aliases.join(", "),
-            q(table),
+            dialect.quote_table(table),
             q(key)
         ),
         Dialect::Sqlite => format!(
             "UPDATE {} SET {} FROM (VALUES {}) AS v WHERE {on} RETURNING {}.{}",
-            q(table),
+            dialect.quote_table(table),
             set.join(", "),
             tuples(dialect, rows, None),
-            q(table),
+            dialect.quote_table(table),
             q(key)
         ),
         Dialect::MySql => {
@@ -165,8 +165,13 @@ pub fn update_rows(
                     format!("SELECT {}", values.join(", "))
                 })
                 .collect();
-            let set: Vec<String> = set.iter().map(|s| format!("{}.{s}", q(table))).collect();
-            format!("UPDATE {} JOIN ({}) AS v ON {on} SET {}", q(table), selects.join(" UNION ALL "), set.join(", "))
+            let set: Vec<String> = set.iter().map(|s| format!("{}.{s}", dialect.quote_table(table))).collect();
+            format!(
+                "UPDATE {} JOIN ({}) AS v ON {on} SET {}",
+                dialect.quote_table(table),
+                selects.join(" UNION ALL "),
+                set.join(", ")
+            )
         }
     }
 }
@@ -175,7 +180,12 @@ pub fn update_rows(
 /// SQLite, which locks the whole database for a write, only select them.
 pub fn lock_keys(dialect: Dialect, table: &str, key: &str, keys: usize) -> String {
     let q = |ident: &str| dialect.quote(ident);
-    let select = format!("SELECT {} FROM {} WHERE {}", q(key), q(table), dialect.keys_condition(&q(key), keys));
+    let select = format!(
+        "SELECT {} FROM {} WHERE {}",
+        q(key),
+        dialect.quote_table(table),
+        dialect.keys_condition(&q(key), keys)
+    );
     match dialect {
         Dialect::Postgres | Dialect::MySql => format!("{select} FOR UPDATE"),
         Dialect::Sqlite => select,
@@ -202,7 +212,12 @@ fn value_list(dialect: Dialect, columns: &[(String, ColumnValue)]) -> Vec<String
 pub fn upsert(dialect: Dialect, table: &str, key: &str, columns: &[(String, ColumnValue)]) -> String {
     let q = |ident: &str| dialect.quote(ident);
     let names: Vec<String> = columns.iter().map(|(name, _)| q(name)).collect();
-    let mut sql = format!("INSERT INTO {} ({}) VALUES ({})", q(table), names.join(", "), values(dialect, columns));
+    let mut sql = format!(
+        "INSERT INTO {} ({}) VALUES ({})",
+        dialect.quote_table(table),
+        names.join(", "),
+        values(dialect, columns)
+    );
     let others: Vec<&String> = columns.iter().map(|(name, _)| name).filter(|name| *name != key).collect();
     match dialect {
         Dialect::Postgres | Dialect::Sqlite => {
@@ -243,8 +258,13 @@ pub fn update(
         set.push(format!("{0} = {0} + 1", q(version)));
     }
     let bound = columns.iter().filter(|(_, value)| *value == ColumnValue::Bound).count();
-    let mut sql =
-        format!("UPDATE {} SET {} WHERE {} = {}", q(table), set.join(", "), q(key), dialect.placeholder(bound + 1));
+    let mut sql = format!(
+        "UPDATE {} SET {} WHERE {} = {}",
+        dialect.quote_table(table),
+        set.join(", "),
+        q(key),
+        dialect.placeholder(bound + 1)
+    );
     if let Some(version) = version {
         let _ = write!(sql, " AND {} = {}", q(version), dialect.placeholder(bound + 2));
     }
@@ -266,7 +286,7 @@ pub fn insert_if_absent(dialect: Dialect, table: &str, key: &str, columns: &[(St
             names.join(", "),
             values(dialect, columns),
             q(key),
-            table = q(table),
+            table = dialect.quote_table(table),
         ),
     }
 }
@@ -276,7 +296,7 @@ pub fn insert_if_absent(dialect: Dialect, table: &str, key: &str, columns: &[(St
 pub fn insert_generated(dialect: Dialect, table: &str, key: &str, columns: &[(String, ColumnValue)]) -> String {
     let insert = match dialect {
         Dialect::Postgres | Dialect::Sqlite if columns.is_empty() => {
-            format!("INSERT INTO {} DEFAULT VALUES", dialect.quote(table))
+            format!("INSERT INTO {} DEFAULT VALUES", dialect.quote_table(table))
         }
         _ => insert(dialect, table, columns),
     };
@@ -289,25 +309,35 @@ pub fn insert_generated(dialect: Dialect, table: &str, key: &str, columns: &[(St
 /// Set `column` to NULL in the rows whose `key` is one of `keys` keys.
 pub fn set_null_by(dialect: Dialect, table: &str, column: &str, key: &str, keys: usize) -> String {
     let q = |ident: &str| dialect.quote(ident);
-    format!("UPDATE {} SET {} = NULL WHERE {}", q(table), q(column), dialect.keys_condition(&q(key), keys))
+    format!(
+        "UPDATE {} SET {} = NULL WHERE {}",
+        dialect.quote_table(table),
+        q(column),
+        dialect.keys_condition(&q(key), keys)
+    )
 }
 
 /// Insert a row.
 pub fn insert(dialect: Dialect, table: &str, columns: &[(String, ColumnValue)]) -> String {
     let names: Vec<String> = columns.iter().map(|(name, _)| dialect.quote(name)).collect();
-    format!("INSERT INTO {} ({}) VALUES ({})", dialect.quote(table), names.join(", "), values(dialect, columns))
+    format!("INSERT INTO {} ({}) VALUES ({})", dialect.quote_table(table), names.join(", "), values(dialect, columns))
 }
 
 /// The `select` column of the rows whose `column` is one of `keys` keys.
 pub fn select_by(dialect: Dialect, table: &str, select: &str, column: &str, keys: usize) -> String {
     let q = |ident: &str| dialect.quote(ident);
-    format!("SELECT {} FROM {} WHERE {}", q(select), q(table), dialect.keys_condition(&q(column), keys))
+    format!(
+        "SELECT {} FROM {} WHERE {}",
+        q(select),
+        dialect.quote_table(table),
+        dialect.keys_condition(&q(column), keys)
+    )
 }
 
 /// Delete the rows whose `column` is one of `keys` keys.
 pub fn delete_by(dialect: Dialect, table: &str, column: &str, keys: usize) -> String {
     let q = |ident: &str| dialect.quote(ident);
-    format!("DELETE FROM {} WHERE {}", q(table), dialect.keys_condition(&q(column), keys))
+    format!("DELETE FROM {} WHERE {}", dialect.quote_table(table), dialect.keys_condition(&q(column), keys))
 }
 
 #[cfg(test)]

@@ -15,6 +15,10 @@ let tasks = mabat::load::<TaskView>().select(selection).json(&mut conn).await?;
 // [{ "name": "Release", "assignee": { "name": "Ada" }, "children": [{ "name": "Write docs" }] }]
 ```
 
+`select` returns a `Load<T, Json>`: a selection cannot fill a value of the view, so `all`, `one` and `stream`
+are not methods of it, and calling one is a compile error ([MPA-JSON-6](../../spec/mpa/#mpa-json-6)). When the
+selection is optional, branch on it: `match selection { Some(s) => load.select(s).json(conn), None => load.json(conn) }`.
+
 ## The JSON
 
 - Columns use their Rust type's `Serialize`; a type without it fails only when loaded as JSON

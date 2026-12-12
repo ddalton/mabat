@@ -30,7 +30,7 @@ use crate::overrides::OverrideFile;
 use crate::report::Report;
 
 /// The version of the manifest format.
-pub const FORMAT: u32 = 2;
+pub const FORMAT: u32 = 3;
 
 /// The views of an application and the queries that fill them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,7 +70,8 @@ pub struct QueryManifest {
     pub generated: bool,
     /// The alias of the key column.
     pub key_alias: String,
-    /// The generated SQL.
+    /// The generated SQL, as an override is scaffolded from it: it also selects the
+    /// [filterable](Role::Filter) columns, which the query that runs leaves out.
     pub sql: String,
     pub columns: Vec<ColumnManifest>,
 }
@@ -116,6 +117,10 @@ pub struct ColumnManifest {
     pub column: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub link_table: bool,
+    /// The table of a to-one reference that the query joins, when the column is selected from
+    /// it and not from the query's table (format 3).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub table: String,
     /// `true` for an `Option` field, which an override may leave out.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
@@ -142,6 +147,11 @@ pub enum Role {
     MapKey,
     /// A computed field: not a column of the table, so only an override selects it.
     Computed,
+    /// `$filter.<column>`: a filterable column that no field holds
+    /// (`#[view(filterable = "…")]`). The generated query filters by the column of its table
+    /// and does not select it when it runs; an override selects it, so that the filters and
+    /// orders of loads apply to its rows too (format 3).
+    Filter,
 }
 
 /// The Rust type of a column.

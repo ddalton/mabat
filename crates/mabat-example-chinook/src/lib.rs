@@ -163,8 +163,12 @@ pub struct ManagerChain {
 }
 
 /// An employee and everyone who reports to them, at any depth, in one query.
+///
+/// The chart is loaded from the top, the employee whose `reports_to` is NULL: no field holds
+/// that column, so the view declares it `filterable`, and an override of the root query has to
+/// select it as `$filter.reports_to`.
 #[derive(View, Serialize, Debug, Clone)]
-#[view(table = "employee", key = "employee_id")]
+#[view(table = "employee", key = "employee_id", filterable = "reports_to")]
 pub struct OrgChart {
     pub employee_id: i32,
     pub first_name: String,
@@ -385,13 +389,17 @@ async fn customer(
     UrlPath(id): UrlPath<i32>,
     Query(select): Query<Select>,
 ) -> Result<Json> {
-    let mut load = app.mabat.load::<CustomerAccount>().by_key(id);
-    if let Some(text) = select.select {
-        let selection = Selection::parse(&text).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?;
-        load = load.select(selection);
-    }
+    let load = app.mabat.load::<CustomerAccount>().by_key(id);
+    let selection = match select.select {
+        Some(text) => Some(Selection::parse(&text).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.to_string()))?),
+        None => None,
+    };
     let mut conn = app.pool.acquire().await?;
-    let mut rows = load.json(&mut conn).await?;
+    // A selection makes the load a `Load<_, Json>`, which only returns JSON
+    let mut rows = match selection {
+        Some(selection) => load.select(selection).json(&mut conn).await?,
+        None => load.json(&mut conn).await?,
+    };
     match rows.pop() {
         Some(customer) => Ok(axum::Json(customer)),
         None => Err(ApiError(StatusCode::NOT_FOUND, format!("no customer {id}"))),

@@ -6,6 +6,42 @@ All notable changes to Mabat are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Filterable columns.** `#[view(filterable = "status, created_at")]` declares columns of a view's table that
+  loads filter and order by without a field for them. Overrides of the root query and of collections select each
+  as `$filter.<column>`; the checks require it (M0102), the scaffolded SQL selects it, and schema snapshots check
+  that the column exists.
+- **Joined references.** `#[view(to_one(fk = "owner_id", join))]` selects the referenced row in the query of its
+  view, with a `LEFT JOIN`, instead of a query of its own: one round trip less per reference. For references to
+  views that have only columns and embedded values.
+- **Tables qualified by a schema.** `#[view(table = "sales.order")]`, and `through = "sales.order_tag"`, are quoted
+  part by part, for loads and writes.
+- `ViewShape::new`, and the specification lists composite keys as not supported (MPA-NOT-11).
+
+### Changed
+
+- **Breaking: a registry's loads filter only by columns an override selects.** `Mabat::load` with a filter, an
+  order or nested arguments on a column that is neither a field's (the key, a reference's foreign key and a
+  collection's parent key included) nor `filterable` now fails with `Error::ColumnNotSelected`, overridden or
+  not. Before, such a load worked until the day its query was overridden. Declare the column `filterable`.
+  `mabat::load`, which runs no override, is not restricted.
+- **Breaking: `Load::select` returns a `Load<T, Json>`**, which has `json` and `json_stream` but none of the
+  terminals that return values of the view. A selection with `all`, `one`, `optional`, `graph`, `graph_json` or
+  `stream` was `Error::SelectionWithoutJson` at run time and is now a compile error; the variant is removed.
+- **Breaking: `Error` and `PlanError` are `#[non_exhaustive]`**, and the `Backend` and `Conn` traits are sealed,
+  so that variants and methods can be added in minor versions.
+- **Breaking, for code written by hand against the derive's traits:** `ViewEncoder::write` and `RowWrite::new`
+  take `batch: bool`. `save_all` no longer switches a thread-local while it builds its rows.
+- The manifest format is 3: columns have the role `filter` and, for a joined reference, their `table`. Write the
+  manifest again (`Builder::manifest`), and use a `mabat` tool of this version.
+- `mabat::load` plans a view once per view type, not once per load.
+
+### Fixed
+
+- A filter or an order on a field that a selection leaves out no longer fails with `Error::ColumnNotSelected`
+  when the query is overridden: GraphQL's `where` on a field the query does not select.
+
 ## [0.1.0] - 2026-10-10
 
 ### Added

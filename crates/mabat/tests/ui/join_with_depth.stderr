@@ -1,0 +1,5 @@
+error: `join` selects the referenced row in the query of this view; a recursive reference and a reference into a graph load with queries of their own
+ --> tests/ui/join_with_depth.rs:7:12
+  |
+7 |     #[view(to_one(fk = "parent_id", join, depth = 2))]
+  |            ^^^^^^

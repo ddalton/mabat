@@ -1,7 +1,10 @@
 use mabat_core::PlanError;
 
-/// Errors of loading a view. Each error names the view and the path involved.
+/// Errors of loading and saving views. Each error names the view and the path involved.
+///
+/// New versions may add variants, so a `match` on an error needs a wildcard arm.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     #[error(transparent)]
     Plan(#[from] PlanError),
@@ -62,9 +65,6 @@ pub enum Error {
     #[error("{view}: the arguments of `{path}` cannot be applied: {reason}")]
     NestedArguments { view: &'static str, path: String, reason: &'static str },
 
-    #[error("{view}: a load with a selection returns JSON; load it with `.json(..)`")]
-    SelectionWithoutJson { view: &'static str },
-
     #[error("{view}: `{path}` cannot be written as JSON: {message}")]
     Json { view: &'static str, path: String, message: String },
 
@@ -105,10 +105,14 @@ pub enum Error {
     #[error("{view}: the override of the root query ({origin}) takes the keys as $1, so load it by_key or by_keys")]
     KeysRequired { view: &'static str, origin: String },
 
-    /// A column used by `order_by` or `filter` is not selected by the view, and the root
-    /// query is overridden, so it can only refer to the columns the view selects.
+    /// A column used by `order_by` or `filter` is neither the column of a field of the view nor
+    /// one of its `filterable` columns. An override of the query does not select such a column,
+    /// so a filter by it would stop working when the query is overridden: a load of a
+    /// [`Mabat`](crate::Mabat) registry refuses it whether the query is overridden or not, and
+    /// any load refuses it when the query runs SQL of its own.
     #[error(
-        "{view}: cannot order or filter by `{column}`: the root query is overridden and the view does not select it"
+        "{view}: cannot order or filter by `{column}`: no field of the view holds it; declare it with \
+         `#[view(filterable = \"{column}\")]`, so that overrides of the query select it as `$filter.{column}`"
     )]
     ColumnNotSelected { view: &'static str, column: String },
 

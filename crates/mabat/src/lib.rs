@@ -68,6 +68,10 @@
 //! # }
 //! ```
 //!
+//! A view's table may be qualified by its schema (`table = "sales.task"`). A reference to a
+//! plain row can be selected by its view's own query, with a join, instead of a query of its
+//! own: `#[view(to_one(fk = "assignee_id", join))]`.
+//!
 //! Every query of a load runs on the connection you pass, so it sees the uncommitted
 //! changes of its transaction: pass `&mut *tx` for a transaction and `&mut *conn` for a
 //! pooled connection.
@@ -163,6 +167,21 @@
 //! and only their child queries run. [`Load::graph_json`] writes a graph with each entity once,
 //! as `$id` and `$ref`. The `mabat-graphql` crate generates a GraphQL schema from views.
 //!
+//! A load with a selection is a `Load<T, Json>`: a selection of fields cannot fill a value of
+//! the view, so the terminals that return values are not methods of it, and this does not
+//! compile:
+//!
+//! ```compile_fail
+//! # use mabat::{Selection, View};
+//! # #[derive(View)]
+//! # #[view(table = "task")]
+//! # struct TaskView { name: String }
+//! # async fn example(conn: &mut sqlx::PgConnection, selection: Selection) -> Result<(), mabat::Error> {
+//! let tasks: Vec<TaskView> = mabat::load::<TaskView>().select(selection).all(conn).await?;
+//! # Ok(())
+//! # }
+//! ```
+//!
 //! # Streaming
 //!
 //! [`Load::stream`] loads many values a batch at a time, as a stream, holding one batch in
@@ -238,6 +257,15 @@
 //! # }
 //! ```
 //!
+//! Load through the registry wherever there is one: [`load`], the free function, runs the
+//! generated queries only and ignores the override files.
+//!
+//! An override is applied as a subquery, so a filter sees only what it selects. A registry's
+//! loads therefore filter and order only by the columns of the view's fields and by the
+//! columns the view declares with `#[view(filterable = "status, created_at")]`, which an
+//! override selects as `$filter.status`: another column is refused with
+//! [`Error::ColumnNotSelected`] before any override exists, not on the day one is added.
+//!
 //! The application can also write a [`manifest::Manifest`] of its views, which the
 //! `mabat` command line tool (crate `mabat-cli`) checks override files against, with no
 //! Rust toolchain.
@@ -265,10 +293,10 @@
 
 pub use mabat_derive::View;
 pub use mabat_sqlx::{
-    Backend, Builder, Conn, Diagnostic, Embedded, EmbeddedDecoder, EmbeddedEncoder, Error, GenericColumn, Graph, Key,
-    Load, Mabat, Nested, Node, OnInvalid, Origin, Pooled, Ref, Reloaded, Report, RowWrite, Selection, SelectionError,
-    Severity, ShadowSummary, View, ViewDecoder, ViewEncoder, Written, delete, load, plan, save, save_all, save_changes,
-    save_graph, save_graph_changes, scaffold,
+    Backend, Builder, Conn, Diagnostic, Embedded, EmbeddedDecoder, EmbeddedEncoder, Error, GenericColumn, Graph, Json,
+    Key, Load, Mabat, Nested, Node, OnInvalid, Origin, Pooled, Ref, Reloaded, Report, RowWrite, Selection,
+    SelectionError, Severity, ShadowSummary, Typed, View, ViewDecoder, ViewEncoder, Written, delete, load, plan, save,
+    save_all, save_changes, save_graph, save_graph_changes, scaffold,
 };
 pub use mabat_sqlx::{filter, manifest, schema};
 

@@ -98,6 +98,40 @@
       ]
     },
     {
+      "id": "joined-references",
+      "summary": "To-one references selected by the query of their view, with a LEFT JOIN, instead of a query of their own",
+      "api": [
+        "#[view(to_one(fk, join))]"
+      ],
+      "rules": [
+        "MPA-VIEW-15",
+        "MPA-PLAN-6"
+      ]
+    },
+    {
+      "id": "filterable-columns",
+      "summary": "Columns loads filter and order by without a field for them, which overrides have to select, so that an override never breaks a filter",
+      "api": [
+        "#[view(filterable)]",
+        "Error::ColumnNotSelected"
+      ],
+      "rules": [
+        "MPA-VIEW-14",
+        "MPA-LOAD-7",
+        "MPA-OVR-3"
+      ]
+    },
+    {
+      "id": "qualified-tables",
+      "summary": "Tables qualified by their schema",
+      "api": [
+        "#[view(table = \"schema.table\")]"
+      ],
+      "rules": [
+        "MPA-VIEW-1"
+      ]
+    },
+    {
       "id": "collections",
       "summary": "To-many collections, ordered, placed by index, or as maps",
       "api": [
@@ -454,6 +488,16 @@
       ]
     },
     {
+      "name": "filterable",
+      "on": "struct",
+      "syntax": "#[view(filterable = \"a, b\")]",
+      "summary": "Columns of the table that loads filter and order by without a field for them",
+      "rules": [
+        "MPA-VIEW-14",
+        "MPA-LOAD-7"
+      ]
+    },
+    {
       "name": "embedded",
       "on": "struct",
       "syntax": "#[view(embedded)]",
@@ -590,6 +634,16 @@
       "rules": [
         "MPA-VIEW-9",
         "MPA-VIEW-10"
+      ]
+    },
+    {
+      "name": "join",
+      "on": "to_one",
+      "syntax": "to_one(fk = \"c\", join)",
+      "summary": "Select the referenced row in the query of the view, with a LEFT JOIN",
+      "rules": [
+        "MPA-VIEW-15",
+        "MPA-PLAN-6"
       ]
     },
     {
@@ -1039,12 +1093,6 @@
       ]
     },
     {
-      "variant": "mabat::Error::SelectionWithoutJson",
-      "rules": [
-        "MPA-JSON-6"
-      ]
-    },
-    {
       "variant": "mabat::Error::Json",
       "rules": [
         "MPA-JSON-2"
@@ -1231,6 +1279,16 @@
       "id": "MPA-NOT-9",
       "section": "12. Not supported",
       "text": "Schema generation or migrations: views describe existing tables."
+    },
+    {
+      "id": "MPA-NOT-11",
+      "section": "12. Not supported",
+      "text": "Composite keys: a view has one key column, and a foreign key is one column. A table whose primary key has several columns is read through a database view, or an override, that gives each row one key."
+    },
+    {
+      "id": "MPA-NOT-12",
+      "section": "12. Not supported",
+      "text": "Joining a reference whose view has collections, references or variant tables of its own (MPA-VIEW-15), and filtering or ordering by the columns of a joined reference."
     }
   ],
   "rules": [
@@ -1312,7 +1370,7 @@
     {
       "id": "MPA-VIEW-1",
       "section": "3.1 Container attributes",
-      "text": "A view struct MUST have named fields and `#[view(table = \"…\")]`, the table it is loaded from."
+      "text": "A view struct MUST have named fields and `#[view(table = \"…\")]`, the table it is loaded from. A name qualified by its schema (on MySQL, its database), `sales.order`, is quoted part by part, for loads and writes alike; so is the `through` table of a collection. A schema snapshot holds one schema, so a table qualified by another is not checked against it (MPA-SCH-4)."
     },
     {
       "id": "MPA-VIEW-2",
@@ -1328,6 +1386,11 @@
       "id": "MPA-VIEW-4",
       "section": "3.1 Container attributes",
       "text": "A view MUST NOT have generic parameters. An embedded struct MAY have type parameters (`struct Range<T> { start: T, end: T }`), and each instantiation (`Range<NaiveDate>`, `Range<i32>`) is a shape of its own, named after it and built the first time it is used. A field whose type uses a type parameter MUST be a column or an embedded struct, not `json`, and its type MUST implement `mabat::GenericColumn` on each database: decoded, encoded, `Serialize`, `Clone`, `PartialEq`, `Send`, `Sync` and `'static`. Lifetimes and const parameters are compile errors."
+    },
+    {
+      "id": "MPA-VIEW-14",
+      "section": "3.1 Container attributes",
+      "text": "`filterable = \"status, created_at\"` names columns of the view's table that no field holds, but that loads filter and order by (MPA-LOAD-7). The generated queries filter by them without selecting them. An override of a query that takes filters, the root query or a to-many query, MUST select each as `$filter.<column>` (MPA-OVR-3), so that the filters of a load apply whichever SQL runs; the scaffolded SQL of the manifest selects them. The checks require them of overrides (M0102) and find a column that does not exist (M0103, or M0202 against a snapshot). On an embedded struct it is a compile error."
     },
     {
       "id": "MPA-VIEW-5",
@@ -1348,6 +1411,11 @@
       "id": "MPA-VIEW-8",
       "section": "3.2 Field attributes",
       "text": "A `to_one` field references another view: `fk` is the column of this view's table holding the referenced key. `Option<T>` makes it optional (a NULL foreign key is `None`); a non-`Option` reference whose row is missing fails with `Error::MissingReference`. The field MAY be `T`, `Box<T>`, `Arc<T>` (MPA-LOAD-13) or `Ref<T>` (MPA-LOAD-14). A reference back to its own view, such as a parent, takes `depth = n` (n ≥ 1) or `recursive = \"cte\"` (MPA-PLAN-4), and MUST be an `Option` of a `Box<T>` or `Arc<T>`; `recursive = \"cte\"` with a `depth`, recursion on a `Ref<T>`, and a `Box` of anything but an owned view are compile errors."
+    },
+    {
+      "id": "MPA-VIEW-15",
+      "section": "3.2 Field attributes",
+      "text": "`to_one(fk = \"c\", join)` selects the referenced row in the query of the view that references it, with a `LEFT JOIN`, instead of a query of its own (MPA-PLAN-6): one round trip less for each such reference. The referenced view MUST have only columns and embedded values in its row: a view with collections, references or variant tables of its own fails to plan (`PlanError::UnsupportedJoin`). `join` with `depth`, `recursive` or a `Ref<T>` is a compile error. The field's type, its `Option`, and what `save` writes (the foreign key) are those of MPA-VIEW-8."
     },
     {
       "id": "MPA-VIEW-9",
@@ -1427,7 +1495,7 @@
     {
       "id": "MPA-LOAD-7",
       "section": "5. Loading",
-      "text": "Filter and order columns are columns of the view's table. With an override of the root query, they MUST be selected by the view, else `Error::ColumnNotSelected`."
+      "text": "Filter and order columns are columns of the view's table. A load of a registry (`Mabat::load`) MUST name only columns that an override of the query selects: the columns of the view's fields (the key, the foreign keys of its references and, in a collection, the parent key included) and its `filterable` columns (MPA-VIEW-14). Any other column fails with `Error::ColumnNotSelected` before a query runs, whether the query is overridden or not, so that adding an override never breaks a load. `mabat::load`, which runs no override, accepts any column of the table; with SQL of its own (MPA-LOAD-19) it is restricted like a registry's load."
     },
     {
       "id": "MPA-LOAD-8",
@@ -1442,7 +1510,7 @@
     {
       "id": "MPA-LOAD-10",
       "section": "5. Loading",
-      "text": "With an override of a collection's query, nested arguments wrap it as a subquery and refer to columns by the aliases the view selects (MPA-LOAD-7)."
+      "text": "With an override of a collection's query, nested arguments wrap it as a subquery and refer to columns by the aliases the view selects (MPA-LOAD-7). The columns nested arguments may name are those of the collection's view, by the rule of MPA-LOAD-7."
     },
     {
       "id": "MPA-LOAD-11",
@@ -1477,7 +1545,7 @@
     {
       "id": "MPA-LOAD-17",
       "section": "5. Loading",
-      "text": "A stream decodes each batch on its own: `Arc<T>` values are shared within a batch only (MPA-LOAD-13). A view with `Ref<T>` fields cannot be streamed (`Error::GraphRequired`, MPA-LOAD-14). `json_stream(conn)` streams `serde_json::Value` objects as `json` writes them, of a `select`ion or of every field; a graph view streams as JSON with a selection only. `stream` with a selection fails with `Error::SelectionWithoutJson`. An override of the root query is a subquery of the keys query and is restricted to each batch's keys, or binds them itself if it takes them (MPA-OVR-3); nested arguments apply per parent, as in `all` (MPA-LOAD-9)."
+      "text": "A stream decodes each batch on its own: `Arc<T>` values are shared within a batch only (MPA-LOAD-13). A view with `Ref<T>` fields cannot be streamed (`Error::GraphRequired`, MPA-LOAD-14). `json_stream(conn)` streams `serde_json::Value` objects as `json` writes them, of a `select`ion or of every field; a graph view streams as JSON with a selection only. `stream` is not a method of a load with a selection (MPA-JSON-6). An override of the root query is a subquery of the keys query and is restricted to each batch's keys, or binds them itself if it takes them (MPA-OVR-3); nested arguments apply per parent, as in `all` (MPA-LOAD-9)."
     },
     {
       "id": "MPA-LOAD-18",
@@ -1492,12 +1560,12 @@
     {
       "id": "MPA-PLAN-1",
       "section": "6. Query planning",
-      "text": "A view is loaded by one root query plus one query per to-one reference, per collection and per variant table, at any depth, each batched by the keys of the rows above: never one query per row, and never a join of two collections."
+      "text": "A view is loaded by one root query plus one query per to-one reference, per collection and per variant table, at any depth, each batched by the keys of the rows above: never one query per row, and never a join of two collections. A to-one reference marked `join` has no query: its view's query selects it (MPA-PLAN-6)."
     },
     {
       "id": "MPA-PLAN-2",
       "section": "6. Query planning",
-      "text": "Every selected column has an alias equal to its path. System aliases: `$key` (the key, when no field holds it), `$parent` (the parent key of a collection row), `$ref.<field>` (the foreign key of a reference), `<prefix>$tag` (the tag of an enum), `$index` (the position in an ordered list), `$map_key`."
+      "text": "Every selected column has an alias equal to its path. System aliases: `$key` (the key, when no field holds it), `$parent` (the parent key of a collection row), `$ref.<field>` (the foreign key of a reference), `<prefix>$tag` (the tag of an enum), `$index` (the position in an ordered list), `$map_key`, and in overrides `$filter.<column>` (a filterable column, MPA-VIEW-14)."
     },
     {
       "id": "MPA-PLAN-3",
@@ -1515,6 +1583,11 @@
       "text": "`mabat::plan::<T>()` returns the plan, and `Mabat::explain::<T>()` its queries with their SQL, generated or overridden."
     },
     {
+      "id": "MPA-PLAN-6",
+      "section": "6. Query planning",
+      "text": "A query selects the rows of its `join` references (MPA-VIEW-15) itself: a `LEFT JOIN` of each referenced table on its key and the foreign key, and its columns under the path of the field (`owner.name`; its key as `owner.id`, or `owner.$key` when no field holds it). The foreign key is still selected as `$ref.<field>`. A NULL or dangling foreign key selects NULLs: `None` for an `Option`, `Error::MissingReference` otherwise. The joined view is not a query: it has no name and no override, an override of the query that joins it selects its columns, and filters and orders name only the columns of the query's own table."
+    },
+    {
       "id": "MPA-OVR-1",
       "section": "7. Overrides",
       "text": "A registry, `Mabat::builder().register::<T>()…build(&mut conn)`, runs views with override SQL for any of their queries, from files (`overrides_dir`) or strings (`overrides`, `overrides_sql`). Writes never use overrides."
@@ -1527,7 +1600,7 @@
     {
       "id": "MPA-OVR-3",
       "section": "7. Overrides",
-      "text": "An override MUST select the aliases of section 6 that the view decodes: its columns, `$key` or the key field, `$parent` for a collection, `$ref.<field>` for references, and its computed fields (MPA-VIEW-13). A root override MAY take named parameters, `:name`, bound by each load (MPA-LOAD-19); the checks prepare them as placeholders after the keys. Other overrides take only the keys."
+      "text": "An override MUST select the aliases of section 6 that the view decodes: its columns, `$key` or the key field, `$parent` for a collection, `$ref.<field>` for references, its computed fields (MPA-VIEW-13), the columns of its joined references (MPA-PLAN-6), and for the root query and to-many queries `$filter.<column>` for each filterable column of the view (MPA-VIEW-14). A root override MAY take named parameters, `:name`, bound by each load (MPA-LOAD-19); the checks prepare them as placeholders after the keys. Other overrides take only the keys."
     },
     {
       "id": "MPA-OVR-4",
@@ -1582,12 +1655,12 @@
     {
       "id": "MPA-JSON-6",
       "section": "8. JSON and selections",
-      "text": "A selection is loaded with `json`; typed terminals with a selection fail with `Error::SelectionWithoutJson`. Overrides apply to selections."
+      "text": "A selection is loaded with `json` or `json_stream`. `select` returns a `Load<T, Json>`, which has no terminal that returns values of the view (`all`, `one`, `optional`, `graph`, `graph_json`, `stream`): a selection with a typed terminal is a compile error. Overrides apply to selections."
     },
     {
       "id": "MPA-JSON-7",
       "section": "8. JSON and selections",
-      "text": "`graph_json(conn)` loads as `graph` does (MPA-LOAD-14) and returns the roots as a JSON array that keeps identity: each entity is written once, as an object whose `$id` is its view and key (`\"Employee:2\"`), where it is first reached from the roots, depth first; everywhere else it is `{\"$ref\": \"Employee:2\"}`. `Ref<T>` fields are references, `Vec<Ref<T>>` arrays of them; owned values are written as `json` writes them. A selection fails with `Error::SelectionWithoutJson`."
+      "text": "`graph_json(conn)` loads as `graph` does (MPA-LOAD-14) and returns the roots as a JSON array that keeps identity: each entity is written once, as an object whose `$id` is its view and key (`\"Employee:2\"`), where it is first reached from the roots, depth first; everywhere else it is `{\"$ref\": \"Employee:2\"}`. `Ref<T>` fields are references, `Vec<Ref<T>>` arrays of them; owned values are written as `json` writes them. It takes no selection (MPA-JSON-6)."
     },
     {
       "id": "MPA-GQL-1",
@@ -1758,6 +1831,16 @@
       "id": "MPA-NOT-10",
       "section": "12. Not supported",
       "text": "Removed: `save_graph_changes` saves only the changed entities of a graph (MPA-WRITE-20)."
+    },
+    {
+      "id": "MPA-NOT-11",
+      "section": "12. Not supported",
+      "text": "Composite keys: a view has one key column, and a foreign key is one column. A table whose primary key has several columns is read through a database view, or an override, that gives each row one key."
+    },
+    {
+      "id": "MPA-NOT-12",
+      "section": "12. Not supported",
+      "text": "Joining a reference whose view has collections, references or variant tables of its own (MPA-VIEW-15), and filtering or ordering by the columns of a joined reference."
     },
     {
       "id": "MPA-SCH-1",

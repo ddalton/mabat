@@ -10,7 +10,8 @@ Mabat is not an ORM in the Hibernate sense, and not a query builder. It sits bet
 
 | | Mabat | Diesel / SeaORM | Hand-written SQLx |
 | --- | --- | --- | --- |
-| Nested aggregates in one call | Declared once, loaded with one batched query per relationship | Assembled by hand from several queries, or joins that duplicate rows | Assembled by hand |
+| Nested aggregates in one call | Declared once, loaded with one batched query per relationship, at any depth | Diesel: one `belonging_to` and `grouped_by` per level, by hand. SeaORM 2: the entity loader batches nested relations of full entities | Assembled by hand |
+| Exactly the columns a use case reads | A view per use case selects its columns and nothing else | Whole model structs by default; a subset needs a second struct and a `select` kept in step with it | By hand |
 | Enums with data (sum types) | Native: tag column or table per variant, strict decoding | Not supported; flatten into columns | By hand |
 | Recursive trees and cyclic graphs | `depth`, `WITH RECURSIVE`, `Ref<T>` graphs, no `Rc`/`RefCell` | By hand | By hand |
 | Tuning a query in production | Override file, checked at startup, shadow-compared, hot-reloaded | Change code and redeploy | Change code and redeploy |
@@ -29,5 +30,8 @@ Mabat is not an ORM in the Hibernate sense, and not a query builder. It sits bet
 - Ad-hoc analytical queries: write them with SQLx directly; Mabat composes with it on the same connection.
 - Schema management: Mabat reads existing tables and does not generate or migrate schemas
   ([MPA-NOT-9](../../spec/mpa/#mpa-not-9)).
-- Workloads that save large graphs often: `save_graph` writes every entity, not only the changed ones
-  ([MPA-NOT-10](../../spec/mpa/#mpa-not-10)).
+- Tables whose key has several columns: a view has one key column
+  ([MPA-NOT-11](../../spec/mpa/#mpa-not-11)).
+
+An application that already uses Diesel or SeaORM does not have to choose:
+[Alongside Diesel or SeaORM](../with-an-orm/) shows where Mabat takes over and what stays.

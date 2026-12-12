@@ -18,9 +18,17 @@ use crate::pooled::Source;
 /// A boxed future, as the async methods of [`Backend`] return.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// Keeps [`Backend`] and [`Conn`] to the implementations of this crate, so that methods can be
+/// added to them without breaking other crates.
+pub(crate) mod sealed {
+    pub trait Sealed {}
+}
+
 /// A database Mabat runs on. Implemented for `sqlx::Postgres`, `sqlx::MySql` and
 /// `sqlx::Sqlite`, with the features of the same names.
-pub trait Backend: Database + Sized {
+///
+/// The trait is sealed: it is implemented by this crate only.
+pub trait Backend: Database + Sized + sealed::Sealed {
     const DIALECT: Dialect;
 
     /// Run a query and fetch its rows. The keys are bound first: as one array on
@@ -178,12 +186,17 @@ pub trait Backend: Database + Sized {
 
 /// What a load runs on: a connection, a transaction or pooled connection that derefs to one,
 /// or a [`crate::Pooled`] pool.
-pub trait Conn: Send {
+///
+/// The trait is sealed: it is implemented by this crate only.
+pub trait Conn: Send + sealed::Sealed {
     type Backend: Backend;
 
     #[doc(hidden)]
     fn source(&mut self) -> Source<'_, Self::Backend>;
 }
+
+impl<DB: Backend> sealed::Sealed for sqlx::Transaction<'_, DB> {}
+impl<DB: Backend> sealed::Sealed for sqlx::pool::PoolConnection<DB> {}
 
 impl<DB: Backend> Conn for sqlx::Transaction<'_, DB>
 where
@@ -401,6 +414,8 @@ macro_rules! common_methods {
 #[allow(unused_macros)] // when no database is enabled
 macro_rules! connection {
     ($db:ty, $conn:ty) => {
+        impl crate::backend::sealed::Sealed for $conn {}
+
         impl crate::backend::Conn for $conn {
             type Backend = $db;
 

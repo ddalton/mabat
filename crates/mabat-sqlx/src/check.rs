@@ -239,7 +239,7 @@ impl Query<'_> {
                 let key = match c.role {
                     Role::Key | Role::Parent | Role::Reference => true,
                     Role::Field => c.alias == self.query.key_alias,
-                    Role::Index | Role::MapKey | Role::Computed => false,
+                    Role::Index | Role::MapKey | Role::Computed | Role::Filter => false,
                 };
                 Expected { alias: &c.alias, column: c.r#type.as_ref(), optional: c.optional, key }
             })

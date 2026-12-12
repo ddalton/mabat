@@ -72,10 +72,29 @@ load, and an error ends it ([MPA-LOAD-18](../../spec/mpa/#mpa-load-18)).
 `LOWER() LIKE LOWER()` outside PostgreSQL, and an empty `is_in` matches nothing
 ([MPA-LOAD-5](../../spec/mpa/#mpa-load-5)).
 
+### Which columns
+
+An override of a query is applied as a subquery, so a filter can only see what the override selects. A load of
+a registry (`Mabat::load`) therefore filters and orders only by columns every override selects: the columns of
+the view's fields, its key, the foreign keys of its references, and the columns the view declares
+[`filterable`](../views/#the-view). Any other column fails with `Error::ColumnNotSelected` before a query runs,
+overridden or not: the load fails in development, not on the day a DBA tunes the query
+([MPA-LOAD-7](../../spec/mpa/#mpa-load-7)).
+
+```rust
+#[derive(View)]
+#[view(table = "task", filterable = "status")]     // no field holds `status`
+struct TaskRow { id: i64, name: String }
+
+let open = mabat.load::<TaskRow>().filter(col("status").eq("open")).all(&mut conn).await?;
+```
+
+`mabat::load`, which never runs an override, accepts any column of the table.
+
 ## Ordering and paging
 
-`order_by`, `order_by_desc`, `limit` and `offset` apply to the root rows. With an override of the root query, the
-columns they use must be selected by the view ([MPA-LOAD-7](../../spec/mpa/#mpa-load-7)).
+`order_by`, `order_by_desc`, `limit` and `offset` apply to the root rows. The columns they name follow the
+[same rule](#which-columns) as filters ([MPA-LOAD-7](../../spec/mpa/#mpa-load-7)).
 
 ## Nested collections
 

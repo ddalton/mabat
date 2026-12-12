@@ -249,15 +249,17 @@ let open: Vec<TaskView> = mabat
 
 | Attribute | On | Meaning |
 | --- | --- | --- |
-| `table = "..."` | struct | Root table of the view |
-| `key = "id"` | struct | Primary key column(s); defaults to `id` |
+| `table = "..."` | struct | Root table of the view; `schema.table` is quoted part by part |
+| `key = "id"` | struct | Primary key column, one; defaults to `id`. Composite keys are not supported (MPA-NOT-11) |
+| `filterable = "a, b"` | struct | Columns loads filter and order by without a field for them (section 9.2) |
 | `column = "..."` | field | Column name when it differs from the field name |
 | `child(fk, through, target, index, key, order_by, depth, recursive)` | `Vec`/map field | To-many relationship loaded by a child query; `depth = n` or `recursive = "cte"` for a recursive collection |
-| `to_one(fk, strategy = "join" \| "query")` | field | To-one relationship |
+| `to_one(fk, join, depth, recursive)` | field | To-one relationship: a query of its own, or with `join` a `LEFT JOIN` in the query of its view (section 8.1) |
 | `tag = "..."`, `strategy = "..."` | enum | Sum type mapping (section 6) |
 | `depth = n` | inside `child(..)` | Maximum depth for a recursive view (section 7.1) |
 | `json` | field | Decode the column with `serde` |
-| `representation = "tree" \| "shared" \| "graph"` | struct | In-memory representation (section 7) |
+
+The representation of section 7 has no attribute: the field types choose it (`T`, `Arc<T>`, `Ref<T>`).
 
 Attribute errors, such as a missing `fk` or an `index` on a field that isn't a `Vec`, are reported at compile
 time by the macro.
@@ -555,6 +557,12 @@ Rules:
    root query is never split, since that would break its ordering and paging. Override SQL writes `:keys`,
    which becomes `$1` or the list of parameters. Text keys are grouped by exact value, so on MySQL, whose
    default collations compare case-insensitively, a foreign key must match its key's case.
+   **As built (to-one):** a to-one reference is a child query by its keys, like a collection, unless it is
+   marked `join`: then the query of its view selects the referenced row with a `LEFT JOIN`, its columns under the
+   path of the field (`owner.name`), and the loader decodes it from the rows of that query
+   (`ChildQuery::Joined`, a node that shares its parent's rows and reads the columns with its prefix). `join` is
+   opt-in, since it changes the columns an override of the query selects, and limited to referenced views that
+   have only their row: what a joined view referenced or contained would need the keys of the joined rows.
 4. Queries at the same depth are independent and can run concurrently (section 11).
 5. Generated SQL is built from an AST, never by editing strings.
    **As built:** a small internal renderer (`mabat_core::sql`) builds the statements from the plan and the
@@ -644,6 +652,14 @@ System columns:
 - Every non-optional path in the subtree must be covered.
 - Column types must be compatible with the Rust field types.
 
+> **Filterable columns (as built, later):** a filter on an overridden query is applied to the override as a
+> subquery, so it can only name what the override selects. A load whose filter named another column of the table
+> worked until the day a DBA overrode its query, which is the opposite of what overrides promise. So the columns
+> a load may filter and order by are part of the view's contract: the columns of its fields, and those it declares
+> with `#[view(filterable = "…")]`, which an override selects as `$filter.<column>` (the manifest lists them with
+> the role `filter`, and the SQL it scaffolds overrides from selects them). A registry's load refuses any other
+> column before it runs, overridden or not.
+>
 > **M3:** as implemented:
 >
 > - **Root query:** it takes either no parameter or the array of root keys as `$1`. Without a parameter, it is
@@ -999,8 +1015,8 @@ Writes never go through override SQL. Overrides are for reads.
 > **As built (fifth part):**
 >
 > - **`save_all(&mut values, conn)`** writes many values as loads read them: statements per table and level of
->   the aggregate, not per row. The derive's rows keep owned copies of their bound values in batch mode (a
->   thread-local switch while `save_all` builds them), because SQLx cannot merge the arguments of separate
+>   the aggregate, not per row. The derive's rows keep owned copies of their bound values in batch mode (the
+>   `batch` argument of `ViewEncoder::write`, which a row passes to the rows it owns), because SQLx cannot merge the arguments of separate
 >   statements; a type that cannot be cloned makes the value fall back to `save`'s path, in the same
 >   transaction.
 > - **For each table:** one `UPDATE` from a table of values updates the rows that exist and returns their keys
@@ -1017,16 +1033,16 @@ Writes never go through override SQL. Overrides are for reads.
 
 | Crate | Contents | Depends on |
 | --- | --- | --- |
-| `mabat-core` | Shape IR, paths, planner, decoder runtime, `Graph`/`Ref`, errors | none (no database) |
-| `mabat-derive` | `#[derive(View)]` proc macro; generates the static shape and the decoder | `syn`, `quote` |
-| `mabat-sqlx` | Executor, filters, validation, overrides, shadow mode, and a `Backend` trait implemented for each database | `sqlx` 0.9 |
+| `mabat-core` | Shape IR, paths, planner, the SQL renderer of reads and writes, filter trees, selections | none (no database) |
+| `mabat-derive` | `#[derive(View)]` proc macro; generates the static shape, the decoders and the encoders | `syn`, `quote` |
+| `mabat-sqlx` | Executor, decoder runtime, `Graph`/`Ref`, errors, filter values, validation, overrides, shadow mode, writes, and a sealed `Backend` trait implemented for each database | `sqlx` 0.9 |
 | `mabat-check` | The manifest of the views, override file parsing, reports, schema snapshots, checking views against a snapshot, and the build script entry point (`mabat_check::build`) | `serde`, `toml` (no database) |
 | `mabat-cli` | `mabat check`, `mabat explain`, `mabat scaffold` (generate an override from the generated SQL), on a manifest written by the application | `mabat-sqlx` |
 | `mabat-graphql` | A schema generated from views; sub-shapes from the selection set | `async-graphql` 7.x |
 | `mabat` | Facade that re-exports the above | all |
 
-The derive macro stays thin. All logic lives in `mabat-core`, so it can be unit-tested without macros or a
-database.
+The derive macro generates shapes and the code that reads and writes fields; planning and SQL live in
+`mabat-core`, so they are unit-tested without macros or a database, and running them lives in `mabat-sqlx`.
 
 ## 16. Testing and benchmarks
 

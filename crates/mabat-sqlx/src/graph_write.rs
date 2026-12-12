@@ -45,7 +45,7 @@ impl<T: ViewEncoder<B> + Send + Sync + 'static, B: Backend> EntityWriter<B> for 
 
     fn write(&self, arenas: &Arenas, index: usize) -> Result<RowWrite<B>, Error> {
         let arena = arenas.get(&shape_id(T::shape())).and_then(|a| a.downcast_ref::<Vec<T>>());
-        arena.expect("the arena of a counted entity")[index].write()
+        arena.expect("the arena of a counted entity")[index].write(false)
     }
 
     fn written(&self, arenas: &mut Arenas, index: usize, written: &Written) -> Result<(), Error> {

@@ -107,6 +107,22 @@ pub fn plan<T: View>() -> Result<QueryPlan, Error> {
     Ok(QueryPlan::build(T::shape())?)
 }
 
+/// The plan of a view's generated queries, planned once per view type: a shape is a `static`
+/// that never changes, so its plan never does. Kept by the address of the shape.
+fn cached_plan(shape: &'static ViewShape) -> Result<Arc<QueryPlan>, Error> {
+    use std::collections::HashMap;
+    use std::sync::{OnceLock, RwLock};
+    static PLANS: OnceLock<RwLock<HashMap<usize, Arc<QueryPlan>>>> = OnceLock::new();
+    let plans = PLANS.get_or_init(Default::default);
+    let address = std::ptr::from_ref(shape) as usize;
+    if let Some(plan) = plans.read().unwrap_or_else(|e| e.into_inner()).get(&address) {
+        return Ok(plan.clone());
+    }
+    let plan = Arc::new(QueryPlan::build(shape)?);
+    plans.write().unwrap_or_else(|e| e.into_inner()).insert(address, plan.clone());
+    Ok(plan)
+}
+
 /// Start loading values of a view with the generated queries, without overrides.
 ///
 /// ```ignore
@@ -114,7 +130,8 @@ pub fn plan<T: View>() -> Result<QueryPlan, Error> {
 /// let all: Vec<TaskView> = mabat::load::<TaskView>().order_by("name").limit(50).all(&mut *conn).await?;
 /// ```
 ///
-/// Use [`Mabat::load`] to load with overrides.
+/// **This never runs an override.** In an application that has a [`Mabat`] registry, load with
+/// [`Mabat::load`]: a load started here ignores the registry's override files, with no error.
 pub fn load<T: View>() -> Load<T> {
     Load::new(Source::Generated)
 }
@@ -150,7 +167,7 @@ where
     <C::Backend as sqlx::Database>::Connection: Send,
 {
     use sqlx::Connection;
-    let row = value.write()?;
+    let row = value.write(false)?;
     no_graph_refs(&row)?;
     let mut conn = conn.source().single().await?;
     let mut tx = conn.begin().await.map_err(Error::Connection)?;
@@ -207,10 +224,7 @@ where
     <C::Backend as sqlx::Database>::Connection: Send,
 {
     use sqlx::Connection;
-    let rows = {
-        let _batch = write::BatchMode::on();
-        values.iter().map(ViewEncoder::write).collect::<Result<Vec<_>, _>>()?
-    };
+    let rows = values.iter().map(|value| value.write(true)).collect::<Result<Vec<_>, _>>()?;
     for row in &rows {
         no_graph_refs(row)?;
     }
@@ -312,8 +326,12 @@ where
 ///
 /// All queries run on the given connection, so they see the uncommitted changes of its
 /// transaction.
+///
+/// `M` says what the load returns: [`Typed`] values of the view, or, after [`Load::select`],
+/// only [`Json`]. A selection of fields cannot fill a value of the view, so the terminals that
+/// return values (`all`, `one`, `optional`, `graph`, `stream`) do not exist on a `Load<T, Json>`.
 #[must_use = "a load does nothing until it is run with all, one or optional"]
-pub struct Load<T> {
+pub struct Load<T, M = Typed> {
     source: Source,
     keys: Option<Vec<Key>>,
     options: RootOptions,
@@ -325,8 +343,16 @@ pub struct Load<T> {
     root_sql: Option<String>,
     /// The values of its named parameters, see [`Load::bind`].
     params: Vec<(String, filter::Bound)>,
-    _view: PhantomData<fn() -> T>,
+    _view: PhantomData<fn() -> (T, M)>,
 }
+
+/// The state of a [`Load`] that returns values of its view, or JSON.
+#[derive(Debug, Clone, Copy)]
+pub struct Typed(());
+
+/// The state of a [`Load`] with a selection ([`Load::select`]): it returns JSON only.
+#[derive(Debug, Clone, Copy)]
+pub struct Json(());
 
 /// Which elements of a to-many collection to load, for each parent, and in which order: a
 /// filter on the collection's table, an order that replaces the collection's, and a page.
@@ -389,7 +415,7 @@ enum Source {
     NotRegistered,
 }
 
-impl<T: View> Load<T> {
+impl<T: View> Load<T, Typed> {
     fn new(source: Source) -> Self {
         Load {
             source,
@@ -409,6 +435,35 @@ impl<T: View> Load<T> {
         Load::new(checked.map_or(Source::NotRegistered, Source::Registered))
     }
 
+    /// Load only the selected fields of the view, as JSON with [`Load::json`]: only their
+    /// columns are selected and only their child queries run. Overrides of the view's
+    /// queries still apply.
+    ///
+    /// The load then returns JSON only: `all`, `one`, `graph` and `stream` are not methods of
+    /// the `Load<T, Json>` this returns.
+    ///
+    /// ```ignore
+    /// use mabat::Selection;
+    /// let selection = Selection::parse("name assignee { name } children { name }")?;
+    /// let tasks = mabat::load::<TaskView>().select(selection).json(&mut conn).await?;
+    /// ```
+    pub fn select(self, selection: Selection) -> Load<T, Json> {
+        Load {
+            source: self.source,
+            keys: self.keys,
+            options: self.options,
+            condition: self.condition,
+            selection: Some(selection),
+            nested: self.nested,
+            batch_size: self.batch_size,
+            root_sql: self.root_sql,
+            params: self.params,
+            _view: PhantomData,
+        }
+    }
+}
+
+impl<T: View, M> Load<T, M> {
     /// Load the value with the given key.
     pub fn by_key(mut self, key: impl Into<Key>) -> Self {
         self.keys.get_or_insert_with(Vec::new).push(key.into());
@@ -459,20 +514,6 @@ impl<T: View> Load<T> {
             Some(existing) => existing.and(condition),
             None => condition,
         });
-        self
-    }
-
-    /// Load only the selected fields of the view, as JSON with [`Load::json`]: only their
-    /// columns are selected and only their child queries run. Overrides of the view's
-    /// queries still apply.
-    ///
-    /// ```ignore
-    /// use mabat::Selection;
-    /// let selection = Selection::parse("name assignee { name } children { name }")?;
-    /// let tasks = mabat::load::<TaskView>().select(selection).json(&mut conn).await?;
-    /// ```
-    pub fn select(mut self, selection: Selection) -> Self {
-        self.selection = Some(selection);
         self
     }
 
@@ -538,6 +579,8 @@ impl<T: View> Load<T> {
     /// The plan and overrides to run, the keys, the root options and the filter values.
     fn prepare<B: Backend>(self) -> Result<Option<Prepared>, Error> {
         let view = T::shape().name;
+        // A registry's load filters only by columns an override selects, overridden or not
+        let registered = matches!(self.source, Source::Registered(_));
         let (mut plan, overrides) = match self.source {
             Source::Generated => (None, None),
             Source::Registered(checked) if checked.backend != B::NAME => {
@@ -551,7 +594,7 @@ impl<T: View> Load<T> {
         }
         let plan = match plan {
             Some(plan) => plan,
-            None => Arc::new(crate::plan::<T>()?),
+            None => cached_plan(T::shape())?,
         };
         let keys = match self.keys {
             Some(keys) if keys.is_empty() => return Ok(None),
@@ -565,6 +608,10 @@ impl<T: View> Load<T> {
             }
             None => (None, Vec::new()),
         };
+        if registered {
+            let ordered = self.options.order_by.iter().map(|o| o.column);
+            filterable(&plan, filter.iter().flat_map(|f| f.columns()).chain(ordered))?;
+        }
         // The root query's own SQL replaces an override of it, as an override does the
         // generated query
         let mut overrides = overrides;
@@ -633,9 +680,11 @@ impl<T: View> Load<T> {
         let mut nested = Vec::new();
         for (path, args) in self.nested {
             let mut query = None;
+            let mut target = None;
             plan.walk(&mut |p| {
                 if p.query_name() == path {
                     query = Some((matches!(p.link, mabat_core::Link::Child { .. }), p.cte.is_some()));
+                    target = Some(p);
                 }
             });
             let reason = match query {
@@ -654,6 +703,10 @@ impl<T: View> Load<T> {
                 }
                 None => (None, Vec::new()),
             };
+            if let (true, Some(target)) = (registered, target) {
+                let ordered = args.order_by.iter().map(|o| o.column);
+                filterable(target, filter.iter().flat_map(|f| f.columns()).chain(ordered))?;
+            }
             let options = RootOptions {
                 filter,
                 order_by: args.order_by,
@@ -664,69 +717,6 @@ impl<T: View> Load<T> {
             nested.push((path, options, values));
         }
         Ok(Some(Prepared { plan, overrides, keys, options, values, nested }))
-    }
-
-    /// Load all matching values.
-    ///
-    /// A view with references into a graph (`Ref<T>` fields) is loaded with
-    /// [`Load::graph`] instead.
-    pub async fn all<C: Conn>(self, conn: &mut C) -> Result<Vec<T>, Error>
-    where
-        T: ViewDecoder<C::Backend>,
-    {
-        self.typed()?;
-        let Some(load) = self.prepare::<C::Backend>()? else { return Ok(Vec::new()) };
-        if load.plan.has_graph_edges() {
-            return Err(Error::GraphRequired { view: T::shape().name });
-        }
-        let node = load.run::<C::Backend>(conn.source(), graph::Identity::new(false)).await?;
-        node.rows().iter().map(|row| T::decode(row, &node)).collect()
-    }
-
-    /// Load the matching values and every entity they reference through `Ref<T>` fields,
-    /// directly or indirectly, as a [`Graph`] whose roots are the matching values.
-    ///
-    /// Each entity is fetched once and each collection of an entity is loaded once, so
-    /// cycles end by themselves: a graph needs no `depth`. All the entities reachable through
-    /// references are loaded, so a graph view should only reference what it needs.
-    pub async fn graph<C: Conn>(self, conn: &mut C) -> Result<Graph<T>, Error>
-    where
-        T: ViewDecoder<C::Backend>,
-    {
-        self.typed()?;
-        let identity = graph::Identity::new(true);
-        let Some(load) = self.prepare::<C::Backend>()? else {
-            return graph::GraphBuilder::new(identity).finish(Vec::new());
-        };
-        let node = load.run::<C::Backend>(conn.source(), identity.clone()).await?;
-        let mut builder = graph::GraphBuilder::new(identity);
-        T::decode_graph(&node, &mut builder, true)?;
-        builder.finish(node.row_keys()?)
-    }
-
-    /// Load the matching values and every entity they reference, as [`Load::graph`] does, as
-    /// JSON that keeps their identity: each entity is written once, as an object with an `$id`
-    /// such as `"Employee:2"`, and everywhere else as `{"$ref": "Employee:2"}`. An entity is
-    /// written in full where it is first reached from the roots, depth first, so cycles and
-    /// shared entities need no selection. The value is an array of the roots.
-    ///
-    /// ```ignore
-    /// let json = mabat::load::<Employee>().by_key(3).graph_json(&mut conn).await?;
-    /// // [{"$id": "Employee:3", "name": "Jane", "manager": {"$id": "Employee:2", …,
-    /// //   "reports": [{"$ref": "Employee:3"}, …]}, …}]
-    /// ```
-    pub async fn graph_json<C: Conn>(self, conn: &mut C) -> Result<serde_json::Value, Error>
-    where
-        T: ViewDecoder<C::Backend>,
-    {
-        self.typed()?;
-        let identity = graph::Identity::new(true);
-        let Some(load) = self.prepare::<C::Backend>()? else { return Ok(serde_json::Value::Array(Vec::new())) };
-        let node = load.run::<C::Backend>(conn.source(), identity.clone()).await?;
-        let mut builder = graph::GraphBuilder::json(identity);
-        T::decode_graph(&node, &mut builder, true)?;
-        let roots: Vec<String> = node.row_keys()?.iter().map(|key| json::entity_id(T::shape().name, key)).collect();
-        Ok(json::inline_graph(&roots, &builder.into_json()))
     }
 
     /// Load the matching values as JSON objects, with the fields of [`Load::select`], or all
@@ -753,14 +743,6 @@ impl<T: View> Load<T> {
         node.rows().iter().map(|row| T::decode_json(row, &node)).collect()
     }
 
-    /// A selection is only loaded as JSON.
-    fn typed(&self) -> Result<(), Error> {
-        match self.selection {
-            Some(_) => Err(Error::SelectionWithoutJson { view: T::shape().name }),
-            None => Ok(()),
-        }
-    }
-
     /// Count the matching values, ignoring `order_by`, `limit` and `offset`. Runs only the
     /// root query, as `SELECT count(*)`.
     pub async fn count<C: Conn>(self, conn: &mut C) -> Result<i64, Error> {
@@ -771,6 +753,68 @@ impl<T: View> Load<T> {
         node::count::<C::Backend>(&mut conn, &load.plan, &load.options, load.keys, overrides, load.values)
             .instrument(span)
             .await
+    }
+}
+
+impl<T: View> Load<T, Typed> {
+    /// Load all matching values.
+    ///
+    /// A view with references into a graph (`Ref<T>` fields) is loaded with
+    /// [`Load::graph`] instead.
+    pub async fn all<C: Conn>(self, conn: &mut C) -> Result<Vec<T>, Error>
+    where
+        T: ViewDecoder<C::Backend>,
+    {
+        let Some(load) = self.prepare::<C::Backend>()? else { return Ok(Vec::new()) };
+        if load.plan.has_graph_edges() {
+            return Err(Error::GraphRequired { view: T::shape().name });
+        }
+        let node = load.run::<C::Backend>(conn.source(), graph::Identity::new(false)).await?;
+        node.rows().iter().map(|row| T::decode(row, &node)).collect()
+    }
+
+    /// Load the matching values and every entity they reference through `Ref<T>` fields,
+    /// directly or indirectly, as a [`Graph`] whose roots are the matching values.
+    ///
+    /// Each entity is fetched once and each collection of an entity is loaded once, so
+    /// cycles end by themselves: a graph needs no `depth`. All the entities reachable through
+    /// references are loaded, so a graph view should only reference what it needs.
+    pub async fn graph<C: Conn>(self, conn: &mut C) -> Result<Graph<T>, Error>
+    where
+        T: ViewDecoder<C::Backend>,
+    {
+        let identity = graph::Identity::new(true);
+        let Some(load) = self.prepare::<C::Backend>()? else {
+            return graph::GraphBuilder::new(identity).finish(Vec::new());
+        };
+        let node = load.run::<C::Backend>(conn.source(), identity.clone()).await?;
+        let mut builder = graph::GraphBuilder::new(identity);
+        T::decode_graph(&node, &mut builder, true)?;
+        builder.finish(node.row_keys()?)
+    }
+
+    /// Load the matching values and every entity they reference, as [`Load::graph`] does, as
+    /// JSON that keeps their identity: each entity is written once, as an object with an `$id`
+    /// such as `"Employee:2"`, and everywhere else as `{"$ref": "Employee:2"}`. An entity is
+    /// written in full where it is first reached from the roots, depth first, so cycles and
+    /// shared entities need no selection. The value is an array of the roots.
+    ///
+    /// ```ignore
+    /// let json = mabat::load::<Employee>().by_key(3).graph_json(&mut conn).await?;
+    /// // [{"$id": "Employee:3", "name": "Jane", "manager": {"$id": "Employee:2", …,
+    /// //   "reports": [{"$ref": "Employee:3"}, …]}, …}]
+    /// ```
+    pub async fn graph_json<C: Conn>(self, conn: &mut C) -> Result<serde_json::Value, Error>
+    where
+        T: ViewDecoder<C::Backend>,
+    {
+        let identity = graph::Identity::new(true);
+        let Some(load) = self.prepare::<C::Backend>()? else { return Ok(serde_json::Value::Array(Vec::new())) };
+        let node = load.run::<C::Backend>(conn.source(), identity.clone()).await?;
+        let mut builder = graph::GraphBuilder::json(identity);
+        T::decode_graph(&node, &mut builder, true)?;
+        let roots: Vec<String> = node.row_keys()?.iter().map(|key| json::entity_id(T::shape().name, key)).collect();
+        Ok(json::inline_graph(&roots, &builder.into_json()))
     }
 
     /// Load exactly one value: [`Error::NotFound`] if there is none, [`Error::TooManyRows`]
@@ -796,6 +840,16 @@ impl<T: View> Load<T> {
             count => Err(Error::TooManyRows { view, count }),
         }
     }
+}
+
+/// Every column a filter or an order names is one an override of the query selects.
+fn filterable<'a>(plan: &QueryPlan, columns: impl Iterator<Item = &'a str>) -> Result<(), Error> {
+    for column in columns {
+        if plan.filter_alias(column).is_none() {
+            return Err(Error::ColumnNotSelected { view: plan.shape.name, column: column.to_string() });
+        }
+    }
+    Ok(())
 }
 
 /// A load ready to run.
