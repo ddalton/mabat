@@ -45,7 +45,7 @@ fn date(text: &str) -> NaiveDateTime {
 /// The report for 2022, ordered by invoices, with each customer's invoices of the period.
 fn report() -> mabat::Load<TopCustomer> {
     let (from, to) = (date("2022-01-01"), date("2023-01-01"));
-    mabat::load::<TopCustomer>()
+    mabat::load_generated::<TopCustomer>()
         .sql(REPORT)
         .bind("from", from)
         .bind("to", to)
@@ -91,13 +91,13 @@ where
     assert_eq!(by_keys, [all[0].clone(), all[2].clone()]);
 
     // Every parameter needs a value, and every value a parameter
-    let missing = mabat::load::<TopCustomer>().sql(REPORT).bind("from", date("2022-01-01"));
+    let missing = mabat::load_generated::<TopCustomer>().sql(REPORT).bind("from", date("2022-01-01"));
     let error = missing.all(&mut *conn).await.unwrap_err();
     assert!(matches!(&error, Error::Params { .. }) && error.to_string().contains("`:to`"), "{error}");
     let extra = report().bind("since", 1);
     assert!(extra.all(&mut *conn).await.unwrap_err().to_string().contains("no `:since`"));
     // A computed field needs SQL to compute it
-    let error = mabat::load::<TopCustomer>().all(&mut *conn).await.unwrap_err();
+    let error = mabat::load_generated::<TopCustomer>().all(&mut *conn).await.unwrap_err();
     assert!(error.to_string().contains("`invoices` is computed by SQL"), "{error}");
 }
 

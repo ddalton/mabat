@@ -74,7 +74,7 @@ async fn boards<C: Conn>(conn: &mut C) -> Vec<Board>
 where
     Board: mabat::ViewDecoder<C::Backend>,
 {
-    mabat::load::<Board>().order_by("id").all(conn).await.unwrap()
+    mabat::load_generated::<Board>().order_by("id").all(conn).await.unwrap()
 }
 
 async fn scenario<C: Conn>(conn: &mut C)
@@ -111,8 +111,12 @@ where
     assert_eq!(boards(conn).await, all);
     let lists: usize = all.iter().map(|b| b.lists.len()).sum();
     let cards: usize = all.iter().flat_map(|b| &b.lists).map(|l| l.cards.len()).sum();
-    assert_eq!(mabat::load::<List>().count(conn).await.unwrap(), lists as i64, "lists that are gone are deleted");
-    assert_eq!(mabat::load::<Card>().count(conn).await.unwrap(), cards as i64, "with their cards");
+    assert_eq!(
+        mabat::load_generated::<List>().count(conn).await.unwrap(),
+        lists as i64,
+        "lists that are gone are deleted"
+    );
+    assert_eq!(mabat::load_generated::<Card>().count(conn).await.unwrap(), cards as i64, "with their cards");
 
     // Saving them again changes nothing
     mabat::save_all(&mut all, conn).await.unwrap();
@@ -148,12 +152,12 @@ where
     let stale = docs.clone();
     mabat::save_all(&mut docs, conn).await.unwrap();
     assert!(docs.iter().all(|d| d.version == 1 && d.sections.iter().all(|s| s.version == 1)), "{docs:?}");
-    let loaded = mabat::load::<Doc>().order_by("id").all(conn).await.unwrap();
+    let loaded = mabat::load_generated::<Doc>().order_by("id").all(conn).await.unwrap();
     assert_eq!(loaded, docs);
     let mut stale = stale;
     let error = mabat::save_all(&mut stale, conn).await.unwrap_err();
     assert!(matches!(error, Error::Conflict { .. }), "{error}");
-    assert_eq!(mabat::load::<Doc>().order_by("id").all(conn).await.unwrap(), docs, "nothing was saved");
+    assert_eq!(mabat::load_generated::<Doc>().order_by("id").all(conn).await.unwrap(), docs, "nothing was saved");
 
     // Keys the database generates: inserted one by one, then their parts together
     let mut items: Vec<Item> = (0..5)
@@ -168,7 +172,7 @@ where
     items[0].parts.push(Part { id: None, name: "Part 3".into() });
     items[1].parts.clear();
     mabat::save_all(&mut items, conn).await.unwrap();
-    let loaded = mabat::load::<Item>().order_by("id").all(conn).await.unwrap();
+    let loaded = mabat::load_generated::<Item>().order_by("id").all(conn).await.unwrap();
     assert_eq!(loaded, items);
 }
 

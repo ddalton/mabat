@@ -47,7 +47,7 @@ pub mod with_mabat {
     }
 
     pub async fn load(conn: &mut sqlx::PgConnection, keys: &[i64]) -> Vec<Task> {
-        mabat::load::<Task>().by_keys(keys.iter().copied()).all(conn).await.unwrap()
+        mabat::load_generated::<Task>().by_keys(keys.iter().copied()).all(conn).await.unwrap()
     }
 }
 

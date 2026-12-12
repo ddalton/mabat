@@ -232,10 +232,10 @@ pub async fn load_board<C: Conn>(conn: &mut C) -> Board
 where
     Board: mabat::ViewDecoder<C::Backend>,
 {
-    mabat::load::<Board>().by_key(1_i64).one(conn).await.unwrap()
+    mabat::load_generated::<Board>().by_key(1_i64).one(conn).await.unwrap()
 }
 
 /// The rows of a view's table.
 pub async fn count<T: View + mabat::ViewDecoder<C::Backend>, C: Conn>(conn: &mut C) -> i64 {
-    mabat::load::<T>().count(conn).await.unwrap()
+    mabat::load_generated::<T>().count(conn).await.unwrap()
 }

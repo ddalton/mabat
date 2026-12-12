@@ -8,7 +8,7 @@ use mabat::filter::{Condition, col};
 use mabat::{Error, Mabat};
 
 async fn names_of_tasks(db: &mut TestDb, condition: Condition) -> Vec<String> {
-    mabat::load::<SubtaskView>()
+    mabat::load_generated::<SubtaskView>()
         .filter(condition)
         .order_by("name")
         .all(&mut db.conn)
@@ -68,7 +68,7 @@ async fn filters_combine_with_keys_paging_and_count() {
     let Some(mut db) = setup("filter_paging").await else { return };
 
     let load = || {
-        mabat::load::<SubtaskView>()
+        mabat::load_generated::<SubtaskView>()
             .by_keys([id(0x11), id(0x12), id(0x13), id(2)])
             .filter(col("parent_id").is_not_null())
             .filter(col("position").le(2_i32))
@@ -79,12 +79,18 @@ async fn filters_combine_with_keys_paging_and_count() {
 
     // Count ignores ordering and paging
     assert_eq!(load().order_by("position").limit(2).count(&mut db.conn).await.unwrap(), 3);
-    assert_eq!(mabat::load::<TaskView>().count(&mut db.conn).await.unwrap(), 6);
-    assert_eq!(mabat::load::<TaskView>().filter(col("parent_id").is_null()).count(&mut db.conn).await.unwrap(), 2);
-    assert_eq!(mabat::load::<TaskView>().by_keys(Vec::<uuid::Uuid>::new()).count(&mut db.conn).await.unwrap(), 0);
+    assert_eq!(mabat::load_generated::<TaskView>().count(&mut db.conn).await.unwrap(), 6);
+    assert_eq!(
+        mabat::load_generated::<TaskView>().filter(col("parent_id").is_null()).count(&mut db.conn).await.unwrap(),
+        2
+    );
+    assert_eq!(
+        mabat::load_generated::<TaskView>().by_keys(Vec::<uuid::Uuid>::new()).count(&mut db.conn).await.unwrap(),
+        0
+    );
 
     // Children of filtered roots are loaded as usual
-    let roots = mabat::load::<TaskView>().filter(col("name").eq("Release")).all(&mut db.conn).await.unwrap();
+    let roots = mabat::load_generated::<TaskView>().filter(col("name").eq("Release")).all(&mut db.conn).await.unwrap();
     assert_eq!(roots.len(), 1);
     assert_eq!(roots[0].children.len(), 3);
 

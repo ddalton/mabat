@@ -99,7 +99,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         sqlx::query_scalar("SELECT id FROM task WHERE parent_id IS NULL").fetch_all(&mut conn).await?;
 
     let by_hand = load_by_hand(&mut conn, &roots).await?;
-    let mut with_mabat = mabat::load::<Task>().by_keys(roots.clone()).all(&mut conn).await?;
+    let mut with_mabat = mabat::load_generated::<Task>().by_keys(roots.clone()).all(&mut conn).await?;
     with_mabat.sort_by_key(|t| by_hand.iter().position(|h| h.id == t.id));
     assert_eq!(with_mabat, by_hand, "both loads return the same values");
 
@@ -107,7 +107,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut hand_times = Vec::new();
     for _ in 0..RUNS {
         let start = Instant::now();
-        let tasks = mabat::load::<Task>().by_keys(roots.clone()).all(&mut conn).await?;
+        let tasks = mabat::load_generated::<Task>().by_keys(roots.clone()).all(&mut conn).await?;
         mabat_times.push(start.elapsed());
         assert_eq!(tasks.len(), ROOTS);
 

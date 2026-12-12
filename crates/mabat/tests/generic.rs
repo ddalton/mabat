@@ -65,7 +65,7 @@ async fn loads_saves_and_writes_json() {
 
     let mut saved = booking();
     mabat::save(&mut saved, &mut conn).await.unwrap();
-    let loaded = mabat::load::<Booking>().by_key(1_i64).one(&mut conn).await.unwrap();
+    let loaded = mabat::load_generated::<Booking>().by_key(1_i64).one(&mut conn).await.unwrap();
     assert_eq!(loaded, saved);
 
     // Only what changed is written
@@ -73,9 +73,9 @@ async fn loads_saves_and_writes_json() {
     after.stay.end = day(14);
     after.price.range.end = 150.0;
     mabat::save_changes(&loaded, &mut after, &mut conn).await.unwrap();
-    assert_eq!(mabat::load::<Booking>().by_key(1_i64).one(&mut conn).await.unwrap(), after);
+    assert_eq!(mabat::load_generated::<Booking>().by_key(1_i64).one(&mut conn).await.unwrap(), after);
 
-    let json = mabat::load::<Booking>().json(&mut conn).await.unwrap();
+    let json = mabat::load_generated::<Booking>().json(&mut conn).await.unwrap();
     assert_eq!(json[0]["stay"]["end"], "2026-10-14");
     assert_eq!(json[0]["guests"]["end"], serde_json::Value::Null);
     assert_eq!(json[0]["price"]["range"]["end"], 150.0);

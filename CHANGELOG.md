@@ -21,11 +21,14 @@ All notable changes to Mabat are listed here. The format follows
 
 ### Changed
 
+- **`mabat::load` is renamed `mabat::load_generated`.** It runs the generated queries only and ignores a
+  registry's override files, which the name now says at each call. `mabat::load` remains, deprecated; in an
+  application that has a registry, load with `Mabat::load`.
 - **Breaking: a registry's loads filter only by columns an override selects.** `Mabat::load` with a filter, an
   order or nested arguments on a column that is neither a field's (the key, a reference's foreign key and a
   collection's parent key included) nor `filterable` now fails with `Error::ColumnNotSelected`, overridden or
   not. Before, such a load worked until the day its query was overridden. Declare the column `filterable`.
-  `mabat::load`, which runs no override, is not restricted.
+  `mabat::load_generated`, which runs no override, is not restricted.
 - **Breaking: `Load::select` returns a `Load<T, Json>`**, which has `json` and `json_stream` but none of the
   terminals that return values of the view. A selection with `all`, `one`, `optional`, `graph`, `graph_json` or
   `stream` was `Error::SelectionWithoutJson` at run time and is now a compile error; the variant is removed.
@@ -35,7 +38,7 @@ All notable changes to Mabat are listed here. The format follows
   take `batch: bool`. `save_all` no longer switches a thread-local while it builds its rows.
 - The manifest format is 3: columns have the role `filter` and, for a joined reference, their `table`. Write the
   manifest again (`Builder::manifest`), and use a `mabat` tool of this version.
-- `mabat::load` plans a view once per view type, not once per load.
+- `mabat::load_generated` plans a view once per view type, not once per load.
 
 ### Fixed
 

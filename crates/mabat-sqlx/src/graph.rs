@@ -6,7 +6,7 @@
 //! shared entities need no `Rc`, `Weak` or `RefCell`. Navigation borrows the graph:
 //!
 //! ```ignore
-//! let g = mabat::load::<Task>().by_key(id).graph(&mut conn).await?;
+//! let g = mabat::load_generated::<Task>().by_key(id).graph(&mut conn).await?;
 //! for child in g.root().unwrap().children(&g) {
 //!     assert_eq!(child.parent(&g).map(|p| &p.name), Some(&g.root().unwrap().name));
 //! }

@@ -55,15 +55,15 @@
 //! # async fn example(conn: &mut Conn, id: Uuid) -> Result<(), mabat::Error> {
 //! use mabat::filter::col;
 //!
-//! let task = mabat::load::<TaskView>().by_key(id).one(conn).await?;
+//! let task = mabat::load_generated::<TaskView>().by_key(id).one(conn).await?;
 //!
-//! let page = mabat::load::<TaskView>()
+//! let page = mabat::load_generated::<TaskView>()
 //!     .filter(col("parent_id").is_null() & col("name").ilike("%release%"))
 //!     .order_by("name")
 //!     .limit(20)
 //!     .all(conn)
 //!     .await?;
-//! let total = mabat::load::<TaskView>().filter(col("parent_id").is_null()).count(conn).await?;
+//! let total = mabat::load_generated::<TaskView>().filter(col("parent_id").is_null()).count(conn).await?;
 //! # Ok(())
 //! # }
 //! ```
@@ -177,7 +177,7 @@
 //! # #[view(table = "task")]
 //! # struct TaskView { name: String }
 //! # async fn example(conn: &mut sqlx::PgConnection, selection: Selection) -> Result<(), mabat::Error> {
-//! let tasks: Vec<TaskView> = mabat::load::<TaskView>().select(selection).all(conn).await?;
+//! let tasks: Vec<TaskView> = mabat::load_generated::<TaskView>().select(selection).all(conn).await?;
 //! # Ok(())
 //! # }
 //! ```
@@ -218,7 +218,7 @@
 //! # #[cfg(all(feature = "mysql", not(feature = "postgres")))] type Conn = sqlx::MySqlConnection;
 //! # #[cfg(not(any(feature = "postgres", feature = "mysql")))] type Conn = sqlx::SqliteConnection;
 //! # async fn example(conn: &mut Conn) -> Result<(), mabat::Error> {
-//! let graph = mabat::load::<Employee>().by_key(4_i64).graph(conn).await?;
+//! let graph = mabat::load_generated::<Employee>().by_key(4_i64).graph(conn).await?;
 //! let me = graph.root().unwrap();
 //! if let Some(manager) = me.manager(&graph) {
 //!     for colleague in manager.reports(&graph) {
@@ -257,7 +257,7 @@
 //! # }
 //! ```
 //!
-//! Load through the registry wherever there is one: [`load`], the free function, runs the
+//! Load through the registry wherever there is one: [`load_generated`], the free function, runs the
 //! generated queries only and ignores the override files.
 //!
 //! An override is applied as a subquery, so a filter sees only what it selects. A registry's
@@ -295,8 +295,8 @@ pub use mabat_derive::View;
 pub use mabat_sqlx::{
     Backend, Builder, Conn, Diagnostic, Embedded, EmbeddedDecoder, EmbeddedEncoder, Error, GenericColumn, Graph, Json,
     Key, Load, Mabat, Nested, Node, OnInvalid, Origin, Pooled, Ref, Reloaded, Report, RowWrite, Selection,
-    SelectionError, Severity, ShadowSummary, Typed, View, ViewDecoder, ViewEncoder, Written, delete, load, plan, save,
-    save_all, save_changes, save_graph, save_graph_changes, scaffold,
+    SelectionError, Severity, ShadowSummary, Typed, View, ViewDecoder, ViewEncoder, Written, delete, load_generated,
+    plan, save, save_all, save_changes, save_graph, save_graph_changes, scaffold,
 };
 pub use mabat_sqlx::{filter, manifest, schema};
 
@@ -311,6 +311,9 @@ pub mod query {
     pub use mabat_core::sql::{RootOptions, select};
     pub use mabat_core::{ChildPlan, ChildQuery, Link, PlanError, QueryPlan, SelectColumn};
 }
+
+#[allow(deprecated)]
+pub use mabat_sqlx::load;
 
 #[doc(hidden)]
 pub use mabat_sqlx::__private;

@@ -11,7 +11,7 @@ use serde_json::json;
 async fn whole_views_as_json() {
     let Some(mut db) = setup("json_whole").await else { return };
 
-    let tasks = mabat::load::<TaskView>().by_key(common::fixture::id(1)).json(&mut db.conn).await.unwrap();
+    let tasks = mabat::load_generated::<TaskView>().by_key(common::fixture::id(1)).json(&mut db.conn).await.unwrap();
     assert_eq!(
         tasks,
         [json!({
@@ -44,7 +44,7 @@ async fn whole_views_as_json() {
     );
 
     // The same values as a typed load
-    let typed = mabat::load::<TaskView>().by_key(common::fixture::id(1)).one(&mut db.conn).await.unwrap();
+    let typed = mabat::load_generated::<TaskView>().by_key(common::fixture::id(1)).one(&mut db.conn).await.unwrap();
     assert_eq!(tasks[0]["children"][2]["notes"][1]["body"], typed.children[2].notes[1].body);
 
     db.drop().await;
@@ -55,7 +55,7 @@ async fn selections_load_only_their_fields() {
     let Some(mut db) = setup("json_selection").await else { return };
 
     let selection = Selection::parse("name assignee { name } children { name notes { body } }").unwrap();
-    let tasks = mabat::load::<TaskView>()
+    let tasks = mabat::load_generated::<TaskView>()
         .filter(col("parent_id").is_null())
         .order_by("name")
         .select(selection)
@@ -83,7 +83,7 @@ async fn selections_load_only_their_fields() {
     );
 
     // A view selected without fields: its columns and embedded values
-    let tasks = mabat::load::<TaskView>()
+    let tasks = mabat::load_generated::<TaskView>()
         .by_key(common::fixture::id(2))
         .select(Selection::parse("assignee children").unwrap())
         .json(&mut db.conn)
@@ -154,16 +154,16 @@ async fn columns_without_serialize_fail_only_when_loaded() {
     let Some(mut db) = setup("json_serialize").await else { return };
 
     // Typed loads are not affected
-    let tags = mabat::load::<TagCode>().order_by("code").all(&mut db.conn).await.unwrap();
+    let tags = mabat::load_generated::<TagCode>().order_by("code").all(&mut db.conn).await.unwrap();
     assert_eq!((&tags[0].code, tags[0].label.as_str()), (&Code("bug".into()), "Bug"));
 
-    let error = mabat::load::<TagCode>().json(&mut db.conn).await.unwrap_err();
+    let error = mabat::load_generated::<TagCode>().json(&mut db.conn).await.unwrap_err();
     assert!(matches!(error, Error::Json { .. }), "{error}");
     assert!(error.to_string().contains("json::Code does not implement serde::Serialize"), "{error}");
     assert!(error.to_string().contains("TagCode: `code`"), "{error}");
 
     // Without the column, the rest loads
-    let labels = mabat::load::<TagCode>()
+    let labels = mabat::load_generated::<TagCode>()
         .order_by("code")
         .select(Selection::parse("label").unwrap())
         .json(&mut db.conn)
@@ -181,7 +181,8 @@ async fn selections_need_json_and_fields_of_the_view() {
     // A selection with a typed terminal does not compile: see the `compile_fail` example of the
     // crate's documentation
 
-    let error = mabat::load::<TaskView>().select(Selection::parse("children { title }").unwrap()).json(&mut db.conn);
+    let error =
+        mabat::load_generated::<TaskView>().select(Selection::parse("children { title }").unwrap()).json(&mut db.conn);
     let error = error.await.unwrap_err().to_string();
     assert_eq!(error, "SubtaskView at `children`: cannot select `title`: no such field");
 

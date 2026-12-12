@@ -12,33 +12,33 @@ macro_rules! compare {
         let conn = $conn;
         let pooled = $pooled;
 
-        let one = mabat::load::<InvoiceView>().order_by("invoice_id").all(&mut *conn).await.unwrap();
-        let many = mabat::load::<InvoiceView>().order_by("invoice_id").all(&mut *pooled).await.unwrap();
+        let one = mabat::load_generated::<InvoiceView>().order_by("invoice_id").all(&mut *conn).await.unwrap();
+        let many = mabat::load_generated::<InvoiceView>().order_by("invoice_id").all(&mut *pooled).await.unwrap();
         assert_eq!(many, one);
         assert_eq!(many.len(), 412);
 
-        let one = mabat::load::<ArtistAlbums>().order_by("artist_id").all(&mut *conn).await.unwrap();
-        let many = mabat::load::<ArtistAlbums>().order_by("artist_id").all(&mut *pooled).await.unwrap();
+        let one = mabat::load_generated::<ArtistAlbums>().order_by("artist_id").all(&mut *conn).await.unwrap();
+        let many = mabat::load_generated::<ArtistAlbums>().order_by("artist_id").all(&mut *pooled).await.unwrap();
         assert_eq!(many, one);
 
-        let one = mabat::load::<PlaylistView>().order_by("playlist_id").all(&mut *conn).await.unwrap();
-        let many = mabat::load::<PlaylistView>().order_by("playlist_id").all(&mut *pooled).await.unwrap();
+        let one = mabat::load_generated::<PlaylistView>().order_by("playlist_id").all(&mut *conn).await.unwrap();
+        let many = mabat::load_generated::<PlaylistView>().order_by("playlist_id").all(&mut *pooled).await.unwrap();
         assert_eq!(many, one);
 
         for root in [1_i32, 2] {
-            let one = mabat::load::<EmployeeTree>().by_key(root).one(&mut *conn).await.unwrap();
-            let many = mabat::load::<EmployeeTree>().by_key(root).one(&mut *pooled).await.unwrap();
+            let one = mabat::load_generated::<EmployeeTree>().by_key(root).one(&mut *conn).await.unwrap();
+            let many = mabat::load_generated::<EmployeeTree>().by_key(root).one(&mut *pooled).await.unwrap();
             assert_eq!(many, one);
-            let one = mabat::load::<EmployeeLevels>().by_key(root).one(&mut *conn).await.unwrap();
-            let many = mabat::load::<EmployeeLevels>().by_key(root).one(&mut *pooled).await.unwrap();
+            let one = mabat::load_generated::<EmployeeLevels>().by_key(root).one(&mut *conn).await.unwrap();
+            let many = mabat::load_generated::<EmployeeLevels>().by_key(root).one(&mut *pooled).await.unwrap();
             assert_eq!(many, one);
         }
 
-        let graph = mabat::load::<Employee>().by_key(3_i32).graph(&mut *pooled).await.unwrap();
+        let graph = mabat::load_generated::<Employee>().by_key(3_i32).graph(&mut *pooled).await.unwrap();
         assert_eq!(graph.count::<Employee>(), 8);
         assert_eq!(graph.count::<Invoice>(), 412);
 
-        let n = mabat::load::<InvoiceView>().count(&mut *pooled).await.unwrap();
+        let n = mabat::load_generated::<InvoiceView>().count(&mut *pooled).await.unwrap();
         assert_eq!(n, 412);
 
         let mabat = Mabat::builder().register::<InvoiceView>().build(&mut *pooled).await.unwrap();

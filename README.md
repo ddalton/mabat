@@ -68,18 +68,18 @@ struct NoteView {
 }
 
 // One aggregate, on a pooled connection or inside a transaction
-let task = mabat::load::<TaskView>().by_key(id).one(&mut *conn).await?;
+let task = mabat::load_generated::<TaskView>().by_key(id).one(&mut *conn).await?;
 
 // Many, filtered, ordered and paged
 use mabat::filter::col;
-let page = mabat::load::<TaskView>()
+let page = mabat::load_generated::<TaskView>()
     .filter(col("status").eq("open") & col("assignee_id").is_in([1_i64, 2, 3]))
     .order_by("name")
     .limit(20)
     .offset(40)
     .all(&mut *conn)
     .await?;
-let total = mabat::load::<TaskView>().filter(col("status").eq("open")).count(&mut *conn).await?;
+let total = mabat::load_generated::<TaskView>().filter(col("status").eq("open")).count(&mut *conn).await?;
 
 // The queries Mabat runs
 println!("{}", mabat::plan::<TaskView>()?.explain());
@@ -174,7 +174,7 @@ pub struct Employee {
     pub team: Ref<Team>,
 }
 
-let graph = mabat::load::<Employee>().by_key(id).graph(&mut *conn).await?;
+let graph = mabat::load_generated::<Employee>().by_key(id).graph(&mut *conn).await?;
 let me = graph.root().unwrap();
 for colleague in me.manager(&graph).unwrap().reports(&graph) {
     println!("{} in {}", colleague.name, colleague.team(&graph).name);
@@ -256,7 +256,7 @@ mabat::save(&mut board, &mut tx).await?;             // the board, then its list
 mabat::delete::<Board, _>(board.id, &mut tx).await?; // the board and all it owns
 
 // Load, change, save only what changed: updated columns, new and removed elements, nothing else
-let before = mabat::load::<Board>().by_key(id).one(&mut tx).await?;
+let before = mabat::load_generated::<Board>().by_key(id).one(&mut tx).await?;
 let mut after = before.clone();
 after.name = "Roadmap 2".into();
 mabat::save_changes(&before, &mut after, &mut tx).await?;  // UPDATE "board" SET "name" = $1 WHERE "id" = $2
@@ -327,7 +327,7 @@ A loaded graph records the entities handed out by `get_mut` and added with `inse
 `mabat::save_graph_changes` writes only those, plus the foreign keys their collections set:
 
 ```rust
-let mut graph = mabat::load::<Person>().by_key(id).graph(&mut tx).await?;
+let mut graph = mabat::load_generated::<Person>().by_key(id).graph(&mut tx).await?;
 let root = graph.root_refs()[0];
 graph.get_mut(root).name = "Ada L.".into();
 mabat::save_graph_changes(&mut graph, &mut tx).await?;  // one UPDATE, not one per entity
@@ -350,7 +350,7 @@ A collection can be filtered, ordered and paged for each parent, still with one 
 
 ```rust
 // Every task with its three most recent open subtasks
-let tasks = mabat::load::<TaskView>()
+let tasks = mabat::load_generated::<TaskView>()
     .nested("children", Nested::new().filter(col("done").eq(false)).order_by_desc("created_at").limit(3))
     .all(&mut conn)
     .await?;
@@ -366,7 +366,7 @@ selection set, and only its columns are selected and only its child queries run:
 
 ```rust
 let selection = Selection::parse("name assignee { name } children { name }")?;
-let tasks: Vec<serde_json::Value> = mabat::load::<TaskView>().select(selection).json(&mut conn).await?;
+let tasks: Vec<serde_json::Value> = mabat::load_generated::<TaskView>().select(selection).json(&mut conn).await?;
 // [{ "name": "Release", "assignee": { "name": "Ada" }, "children": [{ "name": "Write docs" }] }]
 ```
 
@@ -423,7 +423,7 @@ struct TopCustomer {
     period: Vec<InvoiceDate>,              // loaded as usual, by the keys the SQL selects
 }
 
-let top = mabat::load::<TopCustomer>()
+let top = mabat::load_generated::<TopCustomer>()
     .sql(r#"SELECT c.customer_id AS "customer_id", c.last_name AS "last_name", count(*) AS "invoices"
             FROM customer c JOIN invoice i ON i.customer_id = c.customer_id
             WHERE i.invoice_date >= :from AND i.invoice_date < :to
@@ -449,7 +449,7 @@ cursor, and are fetched a batch at a time:
 ```rust
 use futures_util::TryStreamExt;
 
-let mut tasks = mabat::load::<TaskView>().order_by("id").batch_size(500).stream(&mut conn);
+let mut tasks = mabat::load_generated::<TaskView>().order_by("id").batch_size(500).stream(&mut conn);
 while let Some(task) = tasks.try_next().await? {
     export(&task)?;
 }
@@ -468,7 +468,7 @@ on a connection of its own:
 ```rust
 // PostgreSQL: every query sees one snapshot, exported by the first connection and imported by the others
 let mut pooled = mabat::Pooled::snapshot(&pool, 4);
-let boards = mabat::load::<BoardView>().all(&mut pooled).await?;
+let boards = mabat::load_generated::<BoardView>().all(&mut pooled).await?;
 
 // Any database: each query sees what is committed when it runs
 let mut pooled = mabat::Pooled::read_committed(&pool, 4);
@@ -534,7 +534,7 @@ error[M0102]: override for TaskView.children.notes does not match the view
   selects: the columns of the view's fields, and those it declares with `#[view(filterable = "status")]`, which an
   override selects as `$filter.status`. Another column is refused before any override exists
   (`Error::ColumnNotSelected`), not on the day one is added.
-- Load through the registry (`mabat.load`) wherever there is one: the free function `mabat::load` runs the
+- Load through the registry (`mabat.load`) wherever there is one: the free function `mabat::load_generated` runs the
   generated queries only and ignores the override files.
 
 ### Checking overrides without the application

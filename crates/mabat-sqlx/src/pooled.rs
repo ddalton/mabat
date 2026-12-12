@@ -19,7 +19,7 @@ use crate::error::Error;
 ///
 /// ```ignore
 /// let mut pooled = mabat::Pooled::snapshot(&pool, 4);
-/// let tasks = mabat::load::<TaskView>().all(&mut pooled).await?;
+/// let tasks = mabat::load_generated::<TaskView>().all(&mut pooled).await?;
 /// ```
 ///
 /// Queries on different connections see the same data only in a shared snapshot, which

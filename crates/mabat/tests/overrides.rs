@@ -217,11 +217,12 @@ async fn tuned_overrides_load_the_same_aggregates() {
     assert!(explain.contains("assignee: PersonView (to-one by $ref.assignee)\n    SELECT t0."), "{explain}");
 
     // By key, by keys with ordering, and all roots (the override only selects roots)
-    let generated = mabat::load::<TaskView>().by_key(id(1)).one(&mut db.conn).await.unwrap();
+    let generated = mabat::load_generated::<TaskView>().by_key(id(1)).one(&mut db.conn).await.unwrap();
     let tuned = mabat.load::<TaskView>().by_key(id(1)).one(&mut db.conn).await.unwrap();
     assert_eq!(tuned, generated);
 
-    let generated = mabat::load::<TaskView>().by_keys([id(1), id(2)]).order_by("name").all(&mut db.conn).await.unwrap();
+    let generated =
+        mabat::load_generated::<TaskView>().by_keys([id(1), id(2)]).order_by("name").all(&mut db.conn).await.unwrap();
     let tuned = mabat.load::<TaskView>().by_keys([id(1), id(2)]).order_by("name").all(&mut db.conn).await.unwrap();
     assert_eq!(tuned, generated);
 
@@ -330,7 +331,7 @@ async fn invalid_overrides_can_fall_back_to_the_generated_queries() {
     assert_eq!(mabat.report().errors().next().map(|d| d.query.as_str()), Some("children"));
     assert!(!mabat.explain::<TaskView>().unwrap().contains("override"));
 
-    let generated = mabat::load::<TaskView>().by_key(id(1)).one(&mut db.conn).await.unwrap();
+    let generated = mabat::load_generated::<TaskView>().by_key(id(1)).one(&mut db.conn).await.unwrap();
     let loaded = mabat.load::<TaskView>().by_key(id(1)).one(&mut db.conn).await.unwrap();
     assert_eq!(loaded, generated);
 
@@ -439,7 +440,8 @@ async fn scaffold_is_a_valid_override_file() {
     let mabat =
         Mabat::builder().register::<TaskView>().overrides("TaskView", scaffold).build(&mut db.conn).await.unwrap();
     assert!(mabat.report().diagnostics().is_empty(), "{}", mabat.report());
-    let generated = mabat::load::<TaskView>().by_keys([id(1), id(2)]).order_by("name").all(&mut db.conn).await.unwrap();
+    let generated =
+        mabat::load_generated::<TaskView>().by_keys([id(1), id(2)]).order_by("name").all(&mut db.conn).await.unwrap();
     let loaded = mabat.load::<TaskView>().by_keys([id(1), id(2)]).order_by("name").all(&mut db.conn).await.unwrap();
     assert_eq!(loaded, generated);
 
@@ -460,7 +462,7 @@ async fn checking_in_a_transaction_does_not_abort_it() {
         .unwrap();
     assert_eq!(report.errors().next().map(|d| d.code), Some("M0103"));
     // The transaction is still usable
-    let task = mabat::load::<TaskView>().by_key(id(1)).one(&mut tx).await.unwrap();
+    let task = mabat::load_generated::<TaskView>().by_key(id(1)).one(&mut tx).await.unwrap();
     assert_eq!(task.name, "Release");
     tx.rollback().await.unwrap();
 
@@ -605,7 +607,7 @@ async fn sql_override_files() {
     assert!(explain.contains("override (") && explain.contains("TaskView.sql:4):"), "{explain}");
     assert!(explain.contains("TaskView.sql:10, shadowed):"), "{explain}");
 
-    let generated = mabat::load::<TaskView>().by_key(id(1)).one(&mut db.conn).await.unwrap();
+    let generated = mabat::load_generated::<TaskView>().by_key(id(1)).one(&mut db.conn).await.unwrap();
     let loaded = mabat.load::<TaskView>().by_key(id(1)).one(&mut db.conn).await.unwrap();
     assert_eq!(loaded, generated);
     assert_eq!(mabat.shadow_stats()[0].mismatches, 0);

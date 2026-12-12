@@ -62,7 +62,7 @@ where
     mabat::save(&mut other, conn).await.unwrap();
     assert!(mabat::delete::<Board, _>(1_i64, conn).await.unwrap());
     assert!(!mabat::delete::<Board, _>(1_i64, conn).await.unwrap());
-    assert_eq!(mabat::load::<Board>().all(conn).await.unwrap(), [other]);
+    assert_eq!(mabat::load_generated::<Board>().all(conn).await.unwrap(), [other]);
     assert_eq!(
         (count::<List, _>(conn).await, count::<Card, _>(conn).await, count::<Setting, _>(conn).await),
         (1, 1, 1)
@@ -82,7 +82,7 @@ async fn load_doc<C: Conn>(conn: &mut C) -> Doc
 where
     Doc: mabat::ViewDecoder<C::Backend>,
 {
-    mabat::load::<Doc>().by_key(1_i64).one(conn).await.unwrap()
+    mabat::load_generated::<Doc>().by_key(1_i64).one(conn).await.unwrap()
 }
 
 async fn versions_and_changes<C: Conn>(conn: &mut C)
@@ -160,14 +160,14 @@ where
     board.lists.clear();
     board.settings.clear();
     mabat::save(&mut board, conn).await.unwrap();
-    let before = mabat::load::<Board>().by_key(5_i64).one(conn).await.unwrap();
+    let before = mabat::load_generated::<Board>().by_key(5_i64).one(conn).await.unwrap();
     // A view of some columns saves them, whole or changed, in a row that exists; it cannot insert
     // a new row, whose other columns are NOT NULL
-    let color_before = mabat::load::<BoardColor>().by_key(5_i64).one(conn).await.unwrap();
+    let color_before = mabat::load_generated::<BoardColor>().by_key(5_i64).one(conn).await.unwrap();
     let mut color = color_before.clone();
     color.color = Color { red: Some(9), green: None, blue: None };
     mabat::save(&mut color, conn).await.unwrap();
-    assert_eq!(mabat::load::<Board>().by_key(5_i64).one(conn).await.unwrap().color, color.color);
+    assert_eq!(mabat::load_generated::<Board>().by_key(5_i64).one(conn).await.unwrap().color, color.color);
     let mut new_color = BoardColor { id: 77, color: color.color.clone() };
     let error = mabat::save(&mut new_color, conn).await.unwrap_err();
     assert!(matches!(error, Error::Query { .. }), "{error}");
@@ -177,14 +177,14 @@ where
     let mut after = before.clone();
     after.name = "Renamed".into();
     mabat::save_changes(&before, &mut after, conn).await.unwrap();
-    let loaded = mabat::load::<Board>().by_key(5_i64).one(conn).await.unwrap();
+    let loaded = mabat::load_generated::<Board>().by_key(5_i64).one(conn).await.unwrap();
     assert_eq!((loaded.name.as_str(), &loaded.color), ("Renamed", &color.color));
     // A whole save writes every column: the color goes back
     mabat::save(&mut after, conn).await.unwrap();
-    assert_eq!(mabat::load::<Board>().by_key(5_i64).one(conn).await.unwrap().color, before.color);
+    assert_eq!(mabat::load_generated::<Board>().by_key(5_i64).one(conn).await.unwrap().color, before.color);
     // Saving it again changes nothing, which is still a row found: MySQL reports matched rows
     mabat::save(&mut after, conn).await.unwrap();
-    assert_eq!(mabat::load::<Board>().by_key(5_i64).one(conn).await.unwrap(), after);
+    assert_eq!(mabat::load_generated::<Board>().by_key(5_i64).one(conn).await.unwrap(), after);
 }
 
 #[tokio::test]
@@ -201,9 +201,9 @@ async fn sqlite() {
     board.lists.clear();
     board.settings.clear();
     mabat::save(&mut board, &mut tx).await.unwrap();
-    assert!(mabat::load::<Board>().by_key(9_i64).optional(&mut tx).await.unwrap().is_some());
+    assert!(mabat::load_generated::<Board>().by_key(9_i64).optional(&mut tx).await.unwrap().is_some());
     tx.rollback().await.unwrap();
-    assert!(mabat::load::<Board>().by_key(9_i64).optional(&mut conn).await.unwrap().is_none());
+    assert!(mabat::load_generated::<Board>().by_key(9_i64).optional(&mut conn).await.unwrap().is_none());
 }
 
 #[tokio::test]

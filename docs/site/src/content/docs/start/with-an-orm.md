@@ -11,7 +11,7 @@ release**. Everything else stays where it is.
 
 | In the application today | With Mabat |
 | --- | --- |
-| A `belonging_to(&parents)` query and a `grouped_by` for each level of nesting (Diesel), repeated in every handler that needs the nested value | One view; `mabat::load::<OrderView>().all(conn)` runs the same batched queries, at any depth |
+| A `belonging_to(&parents)` query and a `grouped_by` for each level of nesting (Diesel), repeated in every handler that needs the nested value | One view; `mabat::load_generated::<OrderView>().all(conn)` runs the same batched queries, at any depth |
 | A hand-written join whose rows repeat the parent, folded back into structs | A `child` collection, loaded by its own batched query, so parents never repeat |
 | Whole model structs fetched because a second struct per use case is tedious. Lemmy, on Diesel, found one query moving [about 50 MB per vote](https://phiresky.github.io/blog/2023/improving-lemmy-performance) for a community with 20,000 followers, because it selected two full models of over 20 columns each to read one URL | A view per use case: a list view of three columns and a detail view with every relationship read the same table, and each selects only its columns |
 | An enum with data flattened into nullable columns and re-assembled by hand, or kept as JSON | `#[derive(View)]` on the enum: a tag column, or a table per variant, decoded strictly |

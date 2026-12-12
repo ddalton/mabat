@@ -87,7 +87,8 @@ async fn main() {
     let existing = all_at_once(&mut conn, &mut values).await;
     println!("save_all:           {new:>10.1?} new, {existing:>10.1?} existing ({rows} rows)");
 
-    let roots = mabat::load::<Task>().filter(col("parent_id").is_null()).order_by("id").all(&mut conn).await.unwrap();
+    let roots =
+        mabat::load_generated::<Task>().filter(col("parent_id").is_null()).order_by("id").all(&mut conn).await.unwrap();
     assert_eq!(roots, values);
     conn.execute(sqlx::AssertSqlSafe(format!("DROP SCHEMA \"{schema}\" CASCADE"))).await.unwrap();
 }

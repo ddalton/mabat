@@ -14,7 +14,7 @@ fn children(tasks: &[TaskView]) -> Vec<Vec<&str>> {
 #[tokio::test]
 async fn filter_order_and_page_the_elements_of_each_parent() {
     let Some(mut db) = setup("nested_args").await else { return };
-    let roots = || mabat::load::<TaskView>().filter(col("parent_id").is_null()).order_by("name");
+    let roots = || mabat::load_generated::<TaskView>().filter(col("parent_id").is_null()).order_by("name");
 
     // Hiring has Interview; Release has Fix bugs, Tag build and Write docs, by position
     let all = roots().all(&mut db.conn).await.unwrap();
@@ -47,7 +47,7 @@ async fn filter_order_and_page_the_elements_of_each_parent() {
     assert_eq!(release, [("Fix bugs", vec!["Typo in error"]), ("Write docs", vec!["Untagged"])]);
 
     // As JSON with a selection
-    let json = mabat::load::<TaskView>()
+    let json = mabat::load_generated::<TaskView>()
         .by_key(id(1))
         .select(Selection::parse("children { name }").unwrap())
         .nested("children", Nested::new().order_by_desc("position").limit(2))
@@ -101,7 +101,11 @@ async fn arguments_need_a_collection() {
     for (path, reason) in
         [("nope", "no query of the view has this name"), ("assignee", "only to-many collections take arguments")]
     {
-        let error = mabat::load::<TaskView>().nested(path, Nested::new().limit(1)).all(&mut db.conn).await.unwrap_err();
+        let error = mabat::load_generated::<TaskView>()
+            .nested(path, Nested::new().limit(1))
+            .all(&mut db.conn)
+            .await
+            .unwrap_err();
         assert_eq!(error.to_string(), format!("TaskView: the arguments of `{path}` cannot be applied: {reason}"));
     }
     db.drop().await;

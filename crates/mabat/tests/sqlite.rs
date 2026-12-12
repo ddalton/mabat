@@ -161,7 +161,7 @@ fn grace() -> PersonView {
 #[tokio::test]
 async fn loads_enums_embedded_json_and_uuid_keys() {
     let mut conn = setup().await;
-    let issues = mabat::load::<IssueView>().order_by("id").all(&mut conn).await.unwrap();
+    let issues = mabat::load_generated::<IssueView>().order_by("id").all(&mut conn).await.unwrap();
     let none = || Geo { lat: None, lon: None };
     assert_eq!(
         issues,
@@ -217,7 +217,7 @@ async fn loads_enums_embedded_json_and_uuid_keys() {
     );
 
     // By UUID key
-    let people = mabat::load::<PersonView>().by_keys([person(2), person(1)]).all(&mut conn).await.unwrap();
+    let people = mabat::load_generated::<PersonView>().by_keys([person(2), person(1)]).all(&mut conn).await.unwrap();
     let mut names: Vec<String> = people.into_iter().map(|p| p.name).collect();
     names.sort();
     assert_eq!(names, ["Ada", "Grace"]);
@@ -228,22 +228,22 @@ async fn filters_on_booleans_dates_and_text() {
     let mut conn = setup().await;
     let ids = |issues: Vec<IssueView>| issues.into_iter().map(|i| i.id).collect::<Vec<_>>();
 
-    let done = mabat::load::<IssueView>().filter(col("done").eq(true)).all(&mut conn).await.unwrap();
+    let done = mabat::load_generated::<IssueView>().filter(col("done").eq(true)).all(&mut conn).await.unwrap();
     assert_eq!(ids(done), [4]);
-    let due = mabat::load::<IssueView>()
+    let due = mabat::load_generated::<IssueView>()
         .filter(col("due").lt(NaiveDate::from_ymd_opt(2026, 5, 15).unwrap()))
         .all(&mut conn)
         .await
         .unwrap();
     assert_eq!(ids(due), [1]);
-    let titles = mabat::load::<IssueView>()
+    let titles = mabat::load_generated::<IssueView>()
         .filter(col("title").ilike("%O%") & col("state").is_in(["closed", "blocked"]))
         .order_by("id")
         .all(&mut conn)
         .await
         .unwrap();
     assert_eq!(ids(titles), [3, 4]);
-    let n = mabat::load::<IssueView>().filter(col("metadata").is_null()).count(&mut conn).await.unwrap();
+    let n = mabat::load_generated::<IssueView>().filter(col("metadata").is_null()).count(&mut conn).await.unwrap();
     assert_eq!(n, 2);
 }
 
@@ -303,7 +303,7 @@ async fn decodes_columns_in_any_order() {
     let mabat = Mabat::builder().register::<IssueSummary>().overrides_sql("IssueSummary", REORDERED);
     let mabat = mabat.build(&mut conn).await.unwrap();
     let issues = mabat.load::<IssueSummary>().order_by("id").all(&mut conn).await.unwrap();
-    let plain = mabat::load::<IssueSummary>().order_by("id").all(&mut conn).await.unwrap();
+    let plain = mabat::load_generated::<IssueSummary>().order_by("id").all(&mut conn).await.unwrap();
     assert_eq!(issues, plain);
 }
 
@@ -395,4 +395,15 @@ async fn joins_references_and_filters_by_declared_columns() {
 #[view(table = "issue")]
 struct IssueLabel {
     title: String,
+}
+
+/// `mabat::load`, the former name of `load_generated`, still loads.
+#[tokio::test]
+#[allow(deprecated)]
+async fn the_former_name_of_load_generated_still_loads() {
+    let mut conn = setup().await;
+    let renamed = mabat::load_generated::<IssueLabel>().order_by("id").all(&mut conn).await.unwrap();
+    let former = mabat::load::<IssueLabel>().order_by("id").all(&mut conn).await.unwrap();
+    assert_eq!(former, renamed);
+    assert_eq!(former.len(), 4);
 }

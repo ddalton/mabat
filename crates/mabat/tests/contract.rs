@@ -78,7 +78,8 @@ async fn a_registry_filters_only_by_columns_an_override_selects() {
     let open = || col("status").eq("open");
 
     // Without a registry there is no override to break: any column of the table filters
-    let tasks = mabat::load::<Undeclared>().filter(open()).order_by("priority").all(&mut db.conn).await.unwrap();
+    let tasks =
+        mabat::load_generated::<Undeclared>().filter(open()).order_by("priority").all(&mut db.conn).await.unwrap();
     assert_eq!(tasks.iter().map(|t| t.id).collect::<Vec<_>>(), [2, 1]);
 
     // A registry refuses the column before any override exists, not when one is added
@@ -202,8 +203,8 @@ async fn joined_references_load_in_the_query_of_their_view() {
     assert!(sql.contains("t2.\"name\" AS \"reviewer.name\""), "{sql}");
 
     // The same values as with a query per reference
-    let joined = mabat::load::<Joined>().order_by("id").all(&mut db.conn).await.unwrap();
-    let queried = mabat::load::<Queried>().order_by("id").all(&mut db.conn).await.unwrap();
+    let joined = mabat::load_generated::<Joined>().order_by("id").all(&mut db.conn).await.unwrap();
+    let queried = mabat::load_generated::<Queried>().order_by("id").all(&mut db.conn).await.unwrap();
     assert_eq!(joined.len(), 3);
     for (joined, queried) in joined.iter().zip(&queried) {
         assert_eq!((&joined.owner, &joined.reviewer), (&queried.owner, &queried.reviewer));
@@ -212,15 +213,19 @@ async fn joined_references_load_in_the_query_of_their_view() {
     assert_eq!(joined[2].reviewer, Some(Person { id: 1, name: "Ada".into() }));
 
     // Filters, orders and counts name the columns of the view's own table
-    let tasks = mabat::load::<Joined>().filter(col("name").like("%l%")).order_by_desc("name").all(&mut db.conn);
+    let tasks =
+        mabat::load_generated::<Joined>().filter(col("name").like("%l%")).order_by_desc("name").all(&mut db.conn);
     assert_eq!(tasks.await.unwrap().iter().map(|t| t.id).collect::<Vec<_>>(), [3, 1, 2]);
-    assert_eq!(mabat::load::<Joined>().filter(col("owner_id").eq(1_i64)).count(&mut db.conn).await.unwrap(), 2);
+    assert_eq!(
+        mabat::load_generated::<Joined>().filter(col("owner_id").eq(1_i64)).count(&mut db.conn).await.unwrap(),
+        2
+    );
 
     // As JSON, whole and selected
-    let json = mabat::load::<Joined>().by_key(2_i64).json(&mut db.conn).await.unwrap();
+    let json = mabat::load_generated::<Joined>().by_key(2_i64).json(&mut db.conn).await.unwrap();
     assert_eq!(json, [json!({ "id": 2, "name": "Build", "owner": { "name": "Grace" }, "reviewer": null })]);
     let selection = mabat::Selection::parse("name reviewer { name }").unwrap();
-    let json = mabat::load::<Joined>().by_key(1_i64).select(selection).json(&mut db.conn).await.unwrap();
+    let json = mabat::load_generated::<Joined>().by_key(1_i64).select(selection).json(&mut db.conn).await.unwrap();
     assert_eq!(json, [json!({ "name": "Plan", "reviewer": { "name": "Grace" } })]);
 
     // The checks know the columns, and an override of the query selects them
@@ -241,7 +246,7 @@ async fn joined_references_load_in_the_query_of_their_view() {
 
     // A required reference to a row that is gone is still an error
     db.execute("ALTER TABLE task DROP CONSTRAINT task_owner_id_fkey; UPDATE task SET owner_id = 99 WHERE id = 3").await;
-    let error = mabat::load::<Joined>().by_key(3_i64).one(&mut db.conn).await.unwrap_err();
+    let error = mabat::load_generated::<Joined>().by_key(3_i64).one(&mut db.conn).await.unwrap_err();
     assert!(matches!(&error, Error::MissingReference { view: "Joined", path } if path == "owner"), "{error}");
 
     db.drop().await;
@@ -262,12 +267,12 @@ async fn saving_writes_the_foreign_key_of_a_joined_reference() {
         owner: Person,
     }
 
-    let mut task = mabat::load::<Editable>().by_key(1_i64).one(&mut db.conn).await.unwrap();
+    let mut task = mabat::load_generated::<Editable>().by_key(1_i64).one(&mut db.conn).await.unwrap();
     assert_eq!(task.owner.name, "Ada");
     task.owner = Person { id: 2, name: "ignored".into() };
     task.name = "Plan again".into();
     mabat::save(&mut task, &mut db.conn).await.unwrap();
-    let saved = mabat::load::<Editable>().by_key(1_i64).one(&mut db.conn).await.unwrap();
+    let saved = mabat::load_generated::<Editable>().by_key(1_i64).one(&mut db.conn).await.unwrap();
     assert_eq!((saved.name.as_str(), saved.owner.name.as_str()), ("Plan again", "Grace"));
 
     db.drop().await;
@@ -341,10 +346,10 @@ async fn tables_are_qualified_by_their_schema() {
     mabat::save_all(&mut items, &mut db.conn).await.unwrap();
     let report = Mabat::builder().register::<ArchivedItem>().check(&mut db.conn).await.unwrap();
     assert!(report.is_ok(), "{report}");
-    let loaded = mabat::load::<ArchivedItem>().order_by("id").all(&mut db.conn).await.unwrap();
+    let loaded = mabat::load_generated::<ArchivedItem>().order_by("id").all(&mut db.conn).await.unwrap();
     assert_eq!(loaded, items);
     assert!(mabat::delete::<ArchivedItem, _>(1_i64, &mut db.conn).await.unwrap());
-    assert_eq!(mabat::load::<ArchivedItem>().count(&mut db.conn).await.unwrap(), 1);
+    assert_eq!(mabat::load_generated::<ArchivedItem>().count(&mut db.conn).await.unwrap(), 1);
 
     db.execute("DROP SCHEMA mabat_contract_archive CASCADE").await;
     db.drop().await;
