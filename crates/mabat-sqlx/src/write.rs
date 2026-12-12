@@ -84,26 +84,6 @@ where
     }
 }
 
-thread_local! {
-    /// Rows are written for [`crate::save_all`], and keep their values.
-    static BATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// While it lives, the rows written on this thread keep their values for a batch.
-pub(crate) struct BatchMode(bool);
-
-impl BatchMode {
-    pub(crate) fn on() -> BatchMode {
-        BatchMode(BATCH.with(|batch| batch.replace(true)))
-    }
-}
-
-impl Drop for BatchMode {
-    fn drop(&mut self) {
-        BATCH.with(|batch| batch.set(self.0));
-    }
-}
-
 /// An entity of a graph: the shape of its type and its index in the arena.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct GraphTarget {
@@ -174,14 +154,14 @@ impl Written {
 
 impl<B: Backend> RowWrite<B> {
     #[doc(hidden)]
-    pub fn new(shape: &'static ViewShape) -> RowWrite<B> {
+    pub fn new(shape: &'static ViewShape, batch: bool) -> RowWrite<B> {
         RowWrite {
             shape,
             key: None,
             generated: false,
             columns: Vec::new(),
             args: B::Arguments::default(),
-            owned: BATCH.with(std::cell::Cell::get).then(Vec::new),
+            owned: batch.then(Vec::new),
             batchable: true,
             collections: Vec::new(),
             links: Vec::new(),
@@ -193,6 +173,13 @@ impl<B: Backend> RowWrite<B> {
             graph_refs: Vec::new(),
             graph_collections: Vec::new(),
         }
+    }
+
+    /// Whether the row keeps copies of its values, for [`crate::save_all`], which merges the
+    /// rows of a table into one statement. The rows it owns are written the same way.
+    #[doc(hidden)]
+    pub fn batch(&self) -> bool {
+        self.owned.is_some()
     }
 
     /// A to-one reference into a graph: `fk` is written as the key of the entity it points to
@@ -421,8 +408,9 @@ pub trait ViewEncoder<B: Backend>: ViewDecoder<B> {
         let _ = types;
     }
 
-    /// The row of the value, with what it owns.
-    fn write(&self) -> Result<RowWrite<B>, Error>;
+    /// The row of the value, with what it owns. With `batch`, the rows keep copies of their
+    /// values, so that [`crate::save_all`] can merge the rows of a table into one statement.
+    fn write(&self, batch: bool) -> Result<RowWrite<B>, Error>;
 
     /// The changes from `before` to the value, as rows to update, insert and delete.
     fn write_changes(&self, before: &Self) -> Result<RowWrite<B>, Error>;
@@ -482,7 +470,7 @@ where
                 row
             }
             None => {
-                let mut row = element.write()?;
+                let mut row = element.write(false)?;
                 extra(&mut row, i, None)?;
                 row
             }

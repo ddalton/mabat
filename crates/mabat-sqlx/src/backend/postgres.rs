@@ -16,6 +16,8 @@ connection!(Postgres, PgConnection);
 /// its connection.
 const CURSOR: &str = "mabat_stream_keys";
 
+impl super::sealed::Sealed for Postgres {}
+
 impl Backend for Postgres {
     const DIALECT: Dialect = Dialect::Postgres;
 

@@ -178,8 +178,8 @@ async fn columns_without_serialize_fail_only_when_loaded() {
 async fn selections_need_json_and_fields_of_the_view() {
     let Some(mut db) = setup("json_errors").await else { return };
 
-    let error = mabat::load::<TaskView>().select(Selection::parse("name").unwrap()).all(&mut db.conn).await;
-    assert!(matches!(error, Err(Error::SelectionWithoutJson { view: "TaskView" })), "{error:?}");
+    // A selection with a typed terminal does not compile: see the `compile_fail` example of the
+    // crate's documentation
 
     let error = mabat::load::<TaskView>().select(Selection::parse("children { title }").unwrap()).json(&mut db.conn);
     let error = error.await.unwrap_err().to_string();

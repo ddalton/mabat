@@ -42,11 +42,27 @@ struct Address {
 | --- | --- | --- |
 | `table = "t"` | The table the view is loaded from | [MPA-VIEW-1](../../spec/mpa/#mpa-view-1) |
 | `key = "c"` | The key column, `id` by default | [MPA-VIEW-2](../../spec/mpa/#mpa-view-2) |
+| `filterable = "a, b"` | Columns loads filter and order by, without a field for them | [MPA-VIEW-14](../../spec/mpa/#mpa-view-14) |
 | `embedded` | A struct stored in the columns of the view that contains it | [MPA-VIEW-3](../../spec/mpa/#mpa-view-3) |
 | `databases = "postgres, mysql"` | Limit the databases the view is generated for | [MPA-DB-2](../../spec/mpa/#mpa-db-2) |
 
 The same table can have as many views as the use cases that read it: a list view with three columns and a detail
 view with every relationship.
+
+A table in another schema is named with it, `table = "sales.order"`, and quoted part by part.
+
+`filterable` is for the columns a list filters or sorts by but does not show, such as a status or a creation
+date. Declaring them makes them part of the view's contract: an [override](../overrides/) has to select them, so
+a filter keeps working when a query is tuned ([Filters](../loading/#filters)).
+
+```rust
+#[derive(View)]
+#[view(table = "task", filterable = "status, created_at")]
+struct TaskRow {
+    id: i64,
+    name: String,
+}
+```
 
 An embedded struct may be generic over types, for values that recur with different types: each use is a shape of
 its own ([MPA-VIEW-4](../../spec/mpa/#mpa-view-4)).
@@ -85,6 +101,11 @@ A field typed by a parameter is a column or another embedded struct, and its typ
   `Arc<T>` or `Ref<T>`. `Option<T>` makes it optional; a required reference to a missing row is an error
   ([MPA-VIEW-8](../../spec/mpa/#mpa-view-8)). A reference to its own view, such as a parent, is
   [recursive](../collections/#chains-of-parents).
+- **`to_one(fk = "c", join)`** selects the referenced row in this view's own query, with a `LEFT JOIN`, instead
+  of a query of its own: one round trip less for each such reference, which is what counts when the database is
+  on a network. It is for references to plain rows, such as an author or a category: the referenced view has only
+  columns and embedded values ([MPA-VIEW-15](../../spec/mpa/#mpa-view-15)). An override of the query selects the
+  joined columns under the field's path, `owner.name`.
 - **`child(fk = "c")`** is a to-many collection, described in [Collections and recursion](../collections/).
 - **`version`** marks an integer column for [optimistic locking](../writing/#optimistic-locking).
 

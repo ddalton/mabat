@@ -26,6 +26,9 @@ Mabat's contract is the MPA (Mabat Persistence Architecture) specification: numb
 - **enums-with-data**: Rust enums with data, stored in columns or in a table per variant, decoded strictly. API: `#[view(tag, strategy, lenient)]`, `#[view(tag_value)]`. Rules: MPA-SUM-1, MPA-SUM-2, MPA-SUM-3, MPA-SUM-4
 - **json-columns**: Columns decoded and written as JSON with serde. API: `#[view(json)]`. Rules: MPA-VIEW-6
 - **to-one-references**: References to other views by foreign key, owned, boxed, shared or into a graph. API: `#[view(to_one(fk))]`, `Box<T>`. Rules: MPA-VIEW-8
+- **joined-references**: To-one references selected by the query of their view, with a LEFT JOIN, instead of a query of their own. API: `#[view(to_one(fk, join))]`. Rules: MPA-VIEW-15, MPA-PLAN-6
+- **filterable-columns**: Columns loads filter and order by without a field for them, which overrides have to select, so that an override never breaks a filter. API: `#[view(filterable)]`, `Error::ColumnNotSelected`. Rules: MPA-VIEW-14, MPA-LOAD-7, MPA-OVR-3
+- **qualified-tables**: Tables qualified by their schema. API: `#[view(table = "schema.table")]`. Rules: MPA-VIEW-1
 - **collections**: To-many collections, ordered, placed by index, or as maps. API: `#[view(child(fk, order_by, index, key))]`. Rules: MPA-VIEW-9, MPA-VIEW-10
 - **many-to-many**: Collections through a link table. API: `#[view(child(through, target))]`. Rules: MPA-VIEW-9
 - **recursive-views**: Trees and chains of parents by depth-limited levels or one WITH RECURSIVE query. API: `#[view(child(depth))]`, `#[view(child(recursive = "cte"))]`, `#[view(to_one(depth))]`, `#[view(to_one(recursive = "cte"))]`. Rules: MPA-PLAN-4, MPA-LOAD-12, MPA-VIEW-8
@@ -64,6 +67,8 @@ Mabat's contract is the MPA (Mabat Persistence Architecture) specification: numb
 - **MPA-NOT-7** Arguments on map collections in GraphQL, and GraphQL mutations.
 - **MPA-NOT-8** Pipelining queries on one connection.
 - **MPA-NOT-9** Schema generation or migrations: views describe existing tables.
+- **MPA-NOT-11** Composite keys: a view has one key column, and a foreign key is one column. A table whose primary key has several columns is read through a database view, or an override, that gives each row one key.
+- **MPA-NOT-12** Joining a reference whose view has collections, references or variant tables of its own (MPA-VIEW-15), and filtering or ordering by the columns of a joined reference.
 <!-- end of generated not supported -->
 
 ## Specification

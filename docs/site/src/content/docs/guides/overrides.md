@@ -20,6 +20,9 @@ let mabat = Mabat::builder()
 let task = mabat.load::<TaskView>().by_key(id).one(&mut tx).await?;
 ```
 
+Load through the registry everywhere in an application that has one: the free function `mabat::load` runs the
+generated queries only, so a load started with it ignores the override files, with no error.
+
 ## Override files
 
 A view has at most one file, named after it, in TOML or plain SQL ([MPA-OVR-2](../../spec/mpa/#mpa-ovr-2)):
@@ -48,6 +51,12 @@ shadow = true
   and SQLite ([MPA-OVR-4](../../spec/mpa/#mpa-ovr-4)).
 - System aliases: `$key`, `$parent`, `$ref.<field>`, `<prefix>$tag`, `$index`, `$map_key`
   ([MPA-PLAN-2](../../spec/mpa/#mpa-plan-2)).
+- An override of the root query or of a collection also selects each
+  [filterable](../views/#the-view) column of the view as `$filter.<column>`, so that the filters and orders of
+  loads apply to its rows as they do to the generated query's ([MPA-VIEW-14](../../spec/mpa/#mpa-view-14)). The
+  scaffold selects them already, and the checks report one that is missing.
+- A query that [joins a reference](../views/#fields) selects its columns under the field's path: `owner.name`,
+  and its key as `owner.id` ([MPA-PLAN-6](../../spec/mpa/#mpa-plan-6)).
 - `mabat::scaffold::<TaskView, sqlx::Postgres>()` returns a file with the generated SQL of every query, as a
   starting point.
 

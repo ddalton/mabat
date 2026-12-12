@@ -156,10 +156,6 @@ where
     assert!(matches!(graph.next().await, Some(Err(Error::GraphRequired { view: "TaskNode" }))));
     assert!(graph.next().await.is_none());
     drop(graph);
-    let mut selected = Box::pin(mabat::load::<TaskView>().select(selection()).stream(conn));
-    assert!(matches!(selected.next().await, Some(Err(Error::SelectionWithoutJson { .. }))));
-    assert!(selected.next().await.is_none());
-    drop(selected);
     let mut unknown = Box::pin(mabat::load::<TaskView>().filter(col("nope").eq(1)).stream(conn));
     assert!(matches!(unknown.next().await, Some(Err(Error::Query { .. }))), "an unknown column fails the keys query");
     assert!(unknown.next().await.is_none());

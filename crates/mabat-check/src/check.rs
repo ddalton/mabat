@@ -69,10 +69,15 @@ impl SchemaCheck<'_> {
             self.check_key(table, key, report);
         }
         for column in &query.columns {
-            let in_table = if column.link_table { through } else { Some(table) };
             if column.column.is_empty() || column.role == Role::Key {
                 continue;
             }
+            // A column of a to-one reference the query joins is in the table of that view
+            let in_table = match column.table.as_str() {
+                "" if column.link_table => through,
+                "" => Some(table),
+                joined => self.table(joined, report),
+            };
             let Some(in_table) = in_table else { continue };
             if let Some(found) = self.column(in_table, &column.column, report) {
                 self.check_column(in_table, column, found, report);
@@ -84,6 +89,10 @@ impl SchemaCheck<'_> {
     /// The table the query reads, or M0201.
     fn table(&self, name: &str, report: &mut Report) -> Option<&Table> {
         let found = self.snapshot.table(name);
+        // A snapshot holds the tables of one schema: a table qualified by another is not checked
+        if found.is_none() && name.contains('.') {
+            return None;
+        }
         if found.is_none() {
             let mut notes = Vec::new();
             if let Some(similar) = suggest(name, self.snapshot.tables.iter().map(|t| t.name.as_str())) {

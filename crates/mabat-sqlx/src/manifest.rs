@@ -55,24 +55,49 @@ fn add_query<B: Backend>(
     let mut description = Description::<B>::default();
     describe(&mut description);
 
+    // The descriptions of the to-one references the query joins, by the prefix of their aliases
+    let joined: Vec<(&str, &str, Description<B>)> = plan
+        .children
+        .iter()
+        .filter_map(|child| match &child.query {
+            mabat_core::ChildQuery::Joined(target) => {
+                let (describe, _) = description.child(child.field_index)?;
+                let mut description = Description::<B>::default();
+                describe(&mut description);
+                let prefix = format!("{}.", plan.shape.fields[child.field_index].name);
+                let join = plan.joins.iter().find(|j| j.alias_prefix == prefix)?;
+                debug_assert_eq!(join.table, target.shape.table);
+                Some((join.alias_prefix.as_str(), join.table, description))
+            }
+            _ => None,
+        })
+        .collect();
     let mut columns: Vec<ColumnManifest> = plan
         .columns
         .iter()
         .map(|c| {
             let alias = c.alias.clone();
-            let (role, column) = match alias.as_str() {
-                KEY_ALIAS => (Role::Key, None),
-                PARENT_ALIAS => (Role::Parent, None),
-                INDEX_ALIAS => (Role::Index, None),
-                MAP_KEY_ALIAS => (Role::MapKey, map_key),
-                a if a.starts_with(REF_ALIAS_PREFIX) => (Role::Reference, None),
-                a => (Role::Field, description.column_type(a)),
+            // A column of a joined reference: a field of the referenced view, or its key
+            let of_join = c.join.and_then(|j| {
+                let prefix = plan.joins[j].alias_prefix.as_str();
+                let (_, table, description) = joined.iter().find(|(p, ..)| *p == prefix)?;
+                Some((*table, alias.strip_prefix(prefix).and_then(|a| description.column_type(a))))
+            });
+            let (role, column) = match (alias.as_str(), &of_join) {
+                (_, Some((_, column))) => (Role::Field, *column),
+                (KEY_ALIAS, _) => (Role::Key, None),
+                (PARENT_ALIAS, _) => (Role::Parent, None),
+                (INDEX_ALIAS, _) => (Role::Index, None),
+                (MAP_KEY_ALIAS, _) => (Role::MapKey, map_key),
+                (a, _) if a.starts_with(REF_ALIAS_PREFIX) => (Role::Reference, None),
+                (a, _) => (Role::Field, description.column_type(a)),
             };
             ColumnManifest {
                 alias,
                 role,
                 column: c.column.clone(),
                 link_table: c.from_link,
+                table: of_join.map(|(table, _)| table.to_string()).unwrap_or_default(),
                 optional: column.is_some_and(|c| c.optional),
                 r#type: column.map(type_manifest),
             }
@@ -85,8 +110,20 @@ fn add_query<B: Backend>(
             role: Role::Computed,
             column: String::new(),
             link_table: false,
+            table: String::new(),
             optional: column.is_some_and(|c| c.optional),
             r#type: column.map(type_manifest),
+        });
+    }
+    for filter in plan.filter_only() {
+        columns.push(ColumnManifest {
+            alias: filter.alias.clone(),
+            role: Role::Filter,
+            column: filter.column.clone(),
+            link_table: false,
+            table: String::new(),
+            optional: false,
+            r#type: None,
         });
     }
     let link = match &plan.link {
@@ -112,7 +149,7 @@ fn add_query<B: Backend>(
         sql: sql::render(
             plan,
             &RootOptions::default(),
-            &Render::new(B::DIALECT).with_layout(Layout::Multiline).with_keys_token(),
+            &Render::new(B::DIALECT).with_layout(Layout::Multiline).with_keys_token().with_filter_columns(),
         ),
         columns,
     });

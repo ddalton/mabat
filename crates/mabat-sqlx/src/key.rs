@@ -24,9 +24,13 @@ pub(crate) struct KeyColumn {
 }
 
 impl KeyColumn {
-    /// Resolve the key column with the given alias from a row of the result.
-    pub(crate) fn resolve<B: Backend>(row: &B::Row, alias: &str) -> Result<KeyColumn, sqlx::Error> {
-        let Some(ordinal) = B::find_column(row, alias) else {
+    /// Resolve the key column with the given alias, at `ordinal` in the rows of the result.
+    pub(crate) fn resolve<B: Backend>(
+        row: &B::Row,
+        ordinal: Option<usize>,
+        alias: &str,
+    ) -> Result<KeyColumn, sqlx::Error> {
+        let Some(ordinal) = ordinal else {
             return Err(sqlx::Error::ColumnNotFound(alias.to_string()));
         };
         let ty = B::column_type(row, ordinal);

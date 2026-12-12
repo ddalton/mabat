@@ -28,9 +28,12 @@ pub struct Node<B: Backend> {
     view: &'static str,
     shape: &'static ViewShape,
     path: String,
-    rows: Vec<B::Row>,
+    /// The rows of the query. The node of a to-one reference that its parent query joins
+    /// ([`ChildQuery::Joined`]) shares the rows of its parent.
+    rows: Arc<Vec<B::Row>>,
     /// The names of the columns of the rows, in order, from the first row, so that columns are
-    /// decoded by position: see [`Node::ordinal`].
+    /// decoded by position: see [`Node::ordinal`]. For a joined reference, the names without
+    /// the prefix of its field, and empty for the columns of other views.
     columns: Vec<Box<str>>,
     /// The position after the column decoded last, where the next one usually is.
     next: AtomicUsize,
@@ -202,10 +205,28 @@ impl<B: Backend> Node<B> {
     }
 
     fn new(path: String, rows: Vec<B::Row>, plan: &QueryPlan, identity: &Arc<Identity>) -> Result<Node<B>, Error> {
+        Node::of(path, Arc::new(rows), plan, identity, "")
+    }
+
+    /// The node of rows whose columns of the plan have aliases starting with `prefix`: empty
+    /// for the rows of a query, the name of the field and a dot for a to-one reference joined
+    /// in the rows of its parent.
+    fn of(
+        path: String,
+        rows: Arc<Vec<B::Row>>,
+        plan: &QueryPlan,
+        identity: &Arc<Identity>,
+        prefix: &str,
+    ) -> Result<Node<B>, Error> {
         let view = plan.shape.name;
         let mut key_columns = Vec::new();
         let mut sums = Vec::new();
         let mut columns = rows.first().map(B::column_names).unwrap_or_default();
+        if !prefix.is_empty() {
+            for name in &mut columns {
+                *name = name.strip_prefix(prefix).unwrap_or("").into();
+            }
+        }
         // Of columns with the same name, SQLx reads the last one: hide the others
         for i in 0..columns.len() {
             if columns[i + 1..].contains(&columns[i]) {
@@ -221,7 +242,7 @@ impl<B: Backend> Node<B> {
                         let columns = variant
                             .exclusive
                             .iter()
-                            .filter_map(|alias| B::find_column(row, alias).map(|ordinal| (ordinal, alias.clone())))
+                            .filter_map(|alias| position(&columns, alias).map(|ordinal| (ordinal, alias.clone())))
                             .collect();
                         (variant.name, columns)
                     })
@@ -244,11 +265,8 @@ impl<B: Backend> Node<B> {
                 aliases.push((INDEX_ALIAS.to_string(), INDEX_ALIAS.to_string()));
             }
             for (name, alias) in aliases {
-                let column = KeyColumn::resolve::<B>(row, &alias).map_err(|source| Error::Decode {
-                    view,
-                    path: join(&path, &alias),
-                    source,
-                })?;
+                let column = KeyColumn::resolve::<B>(row, position(&columns, &alias), &alias)
+                    .map_err(|source| Error::Decode { view, path: join(&path, &alias), source })?;
                 key_columns.push((name, column));
             }
         }
@@ -296,13 +314,23 @@ impl<B: Backend> Node<B> {
     }
 
     pub(crate) fn key(&self, row: &B::Row, alias: &str) -> Result<Option<Key>, Error> {
-        let column = match self.key_columns.iter().find(|(a, _)| a == alias) {
-            Some((_, column)) => *column,
-            None => KeyColumn::resolve::<B>(row, if alias == KEY_ALIAS { &self.key_alias } else { alias })
-                .map_err(|source| Error::Decode { view: self.view, path: self.path_of(alias), source })?,
-        };
+        let column =
+            match self.key_columns.iter().find(|(a, _)| a == alias) {
+                Some((_, column)) => *column,
+                None => {
+                    let name = if alias == KEY_ALIAS { &self.key_alias } else { alias };
+                    KeyColumn::resolve::<B>(row, position(&self.columns, name), name)
+                        .map_err(|source| Error::Decode { view: self.view, path: self.path_of(alias), source })?
+                }
+            };
         column.read::<B>(row).map_err(|source| Error::Decode { view: self.view, path: self.path_of(alias), source })
     }
+}
+
+/// The position of the column named `alias`, the last one if several have the name, as SQLx
+/// reads it.
+fn position(columns: &[Box<str>], alias: &str) -> Option<usize> {
+    columns.iter().rposition(|name| **name == *alias)
 }
 
 fn join(path: &str, alias: &str) -> String {
@@ -720,6 +748,14 @@ where
         let concurrent = runner.concurrent() && !identity.graph;
         let mut pending = Vec::new();
         for child in &plan.children {
+            // A to-one reference the query joined: its rows are the rows of this query
+            if let ChildQuery::Joined(target) = &child.query {
+                let field = plan.shape.fields[child.field_index].name;
+                let path = join(&node.path, field);
+                let joined = Node::of(path, node.rows.clone(), target, &identity, &format!("{field}."))?;
+                attach(&mut node, plan, child.field_index, None, target, false, joined)?;
+                continue;
+            }
             let Some(next) = next_child(&mut node, plan, child, &chain, &identity)? else { continue };
             if concurrent {
                 pending.push(next);
@@ -821,6 +857,7 @@ fn next_child<'a, B: Backend>(
             }
             target
         }
+        ChildQuery::Joined(_) => unreachable!("a joined reference is attached by the load"),
         ChildQuery::Same => {
             // The next level of a recursive collection or reference is in the rows of this query:
             // a collection's rows by the key they reference, a reference's rows by their own key
@@ -936,7 +973,7 @@ fn attach_alias(link: &Link) -> &'static str {
 impl<B: Backend> Node<B> {
     /// The text of a tag column, to select the rows of a variant.
     fn tag_text(&self, row: &B::Row, tag_alias: &str) -> Result<Option<String>, Error> {
-        let Some(ordinal) = B::find_column(row, tag_alias) else {
+        let Some(ordinal) = position(&self.columns, tag_alias) else {
             let source = sqlx::Error::ColumnNotFound(tag_alias.to_string());
             return Err(Error::Decode { view: self.view, path: self.path_of(tag_alias), source });
         };
@@ -954,7 +991,7 @@ impl<B: Backend> Node<B> {
         let mut groups: HashMap<Key, usize, _> = HashMap::default();
         let mut of_row = Vec::with_capacity(self.rows.len());
         let mut sizes: Vec<usize> = Vec::new();
-        for row in &self.rows {
+        for row in self.rows.iter() {
             let group = self.key(row, alias)?.map(|key| {
                 let next = groups.len();
                 let group = *groups.entry(key).or_insert(next);
@@ -1014,7 +1051,7 @@ impl<B: Backend> Node<B> {
     /// keys they reference, form a cycle, which a tree cannot hold: decoding would not end.
     fn check_acyclic(&self, link: &str) -> Result<(), Error> {
         let mut parents = HashMap::new();
-        for row in &self.rows {
+        for row in self.rows.iter() {
             if let (Some(key), parent) = (self.key(row, KEY_ALIAS)?, self.key(row, link)?) {
                 parents.insert(key, parent);
             }
@@ -1179,7 +1216,8 @@ impl KeysQuery {
 pub(crate) fn read_keys<B: Backend>(plan: &QueryPlan, rows: &[B::Row]) -> Result<Vec<Key>, Error> {
     let Some(first) = rows.first() else { return Ok(Vec::new()) };
     let decode = |source| Error::Decode { view: plan.shape.name, path: plan.key_alias.clone(), source };
-    let column = KeyColumn::resolve::<B>(first, &plan.key_alias).map_err(decode)?;
+    let column =
+        KeyColumn::resolve::<B>(first, B::find_column(first, &plan.key_alias), &plan.key_alias).map_err(decode)?;
     let mut found = Vec::with_capacity(rows.len());
     for row in rows {
         if let Some(key) = column.read::<B>(row).map_err(decode)? {

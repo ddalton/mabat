@@ -43,6 +43,10 @@ name = "collections"
 required-features = ["postgres"]
 
 [[test]]
+name = "contract"
+required-features = ["postgres"]
+
+[[test]]
 name = "filters"
 required-features = ["postgres"]
 

@@ -349,3 +349,50 @@ SELECT i.title AS "id", i.title AS "title" FROM issue i
         .unwrap();
     assert_eq!(tables, 4);
 }
+
+/// A comment with its author joined in the comment's query, filterable by its issue.
+#[derive(View, Debug, PartialEq)]
+#[view(table = "comment", filterable = "issue_id")]
+struct CommentWithAuthor {
+    id: i64,
+    body: String,
+    #[view(to_one(fk = "author_id", join))]
+    author: PersonView,
+}
+
+#[tokio::test]
+async fn joins_references_and_filters_by_declared_columns() {
+    let mut conn = setup().await;
+
+    let plan = mabat::plan::<CommentWithAuthor>().unwrap();
+    assert_eq!(plan.query_count(), 1);
+    let builder = Mabat::builder().register::<CommentWithAuthor>().register::<IssueLabel>();
+    let mabat = builder.build(&mut conn).await.unwrap();
+    assert!(mabat.report().is_ok(), "{}", mabat.report());
+    let comments = mabat
+        .load::<CommentWithAuthor>()
+        .filter(col("issue_id").eq(1_i64))
+        .order_by("id")
+        .all(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(
+        comments,
+        [
+            CommentWithAuthor { id: 1, body: "seen".into(), author: grace() },
+            CommentWithAuthor { id: 2, body: "me too".into(), author: ada() },
+        ]
+    );
+    // The foreign key of a reference is selected, as `$ref.author`, so it filters
+    let orphans = mabat.load::<CommentWithAuthor>().filter(col("author_id").is_null()).count(&mut conn).await;
+    assert_eq!(orphans.unwrap(), 0);
+    // A column that is neither a field's nor declared would stop filtering under an override
+    let error = mabat.load::<IssueLabel>().filter(col("done").eq(true)).count(&mut conn).await.unwrap_err();
+    assert!(matches!(error, mabat::Error::ColumnNotSelected { .. }), "{error}");
+}
+
+#[derive(View, Debug, PartialEq)]
+#[view(table = "issue")]
+struct IssueLabel {
+    title: String,
+}

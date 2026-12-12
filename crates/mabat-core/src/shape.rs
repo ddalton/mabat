@@ -9,11 +9,29 @@
 pub struct ViewShape {
     /// Name of the Rust type, used in error messages.
     pub name: &'static str,
-    /// Table the entity is loaded from.
+    /// Table the entity is loaded from. A name qualified by its schema, `sales.order`, is
+    /// quoted part by part.
     pub table: &'static str,
     /// Primary key column, used to attach children and resolve references.
     pub key_column: &'static str,
     pub fields: &'static [Field],
+    /// Columns of the table that no field holds, but that loads may filter and order by
+    /// (`#[view(filterable = "status, created_at")]`). An override of a query that takes
+    /// filters selects each as `$filter.<column>`, so that a load's filters do not depend on
+    /// whether its query is overridden.
+    pub filterable: &'static [&'static str],
+}
+
+impl ViewShape {
+    /// A shape without filterable columns.
+    pub const fn new(
+        name: &'static str,
+        table: &'static str,
+        key_column: &'static str,
+        fields: &'static [Field],
+    ) -> ViewShape {
+        ViewShape { name, table, key_column, fields, filterable: &[] }
+    }
 }
 
 /// The shape of a value stored in the row of the enclosing view: a struct whose fields are
@@ -98,12 +116,15 @@ pub enum FieldKind {
     /// A to-one reference: the `fk` column of this view references the key of the target view.
     /// With `graph`, the value is a reference into a graph (`Ref<T>`), not an owned value. With
     /// `recursion`, the reference leads back to its own view, as a chain of parents does.
+    /// With `join`, the referenced row is selected by the query of this view, with a
+    /// `LEFT JOIN`, instead of by a query of its own.
     ToOne {
         fk: &'static str,
         optional: bool,
         shape: fn() -> &'static ViewShape,
         graph: bool,
         recursion: Option<Recursion>,
+        join: bool,
     },
 }
 

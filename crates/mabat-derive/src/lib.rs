@@ -45,7 +45,7 @@ pub fn derive_view(input: TokenStream) -> TokenStream {
 }
 
 enum Target {
-    View { table: String, key: String },
+    View { table: String, key: String, filterable: Vec<String> },
     Embedded,
     Sum { tag: String, strategy: Strategy, lenient: bool },
 }
@@ -78,6 +78,8 @@ enum FieldSpec {
         /// Held in a `Box`.
         boxed: bool,
         recursion: Option<RecursionSpec>,
+        /// Selected by the query of the view, with a join.
+        join: bool,
     },
 }
 
@@ -259,8 +261,9 @@ fn expand_items(input: DeriveInput) -> syn::Result<TokenStream2> {
         ));
     }
     match (&input.data, target) {
-        (Data::Struct(data), Target::View { table, key }) => {
-            expand_view(&input.ident, &table, &key, &struct_fields(&input.ident, &data.fields)?, databases)
+        (Data::Struct(data), Target::View { table, key, filterable }) => {
+            let fields = struct_fields(&input.ident, &data.fields)?;
+            expand_view(&input.ident, &table, &key, &filterable, &fields, databases)
         }
         (Data::Struct(data), Target::Embedded) => {
             expand_embedded(&input.ident, &input.generics, &struct_fields(&input.ident, &data.fields)?, databases)
@@ -287,6 +290,7 @@ fn parse_target(input: &DeriveInput) -> syn::Result<(Target, Databases)> {
     let mut table = None;
     let mut key = None;
     let mut embedded = false;
+    let mut filterable: Option<Vec<String>> = None;
     let mut tag = None;
     let mut strategy = None;
     let mut lenient = false;
@@ -317,8 +321,19 @@ fn parse_target(input: &DeriveInput) -> syn::Result<(Target, Databases)> {
                 key = Some(meta.value()?.parse::<LitStr>()?.value());
             } else if meta.path.is_ident("embedded") {
                 embedded = true;
+            } else if meta.path.is_ident("filterable") {
+                // Columns of the table that loads filter and order by without a field for them
+                let lit = meta.value()?.parse::<LitStr>()?;
+                let columns: Vec<String> =
+                    lit.value().split(',').map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect();
+                if columns.is_empty() {
+                    return Err(syn::Error::new(lit.span(), "expected column names, such as `\"status, created_at\"`"));
+                }
+                filterable.get_or_insert_with(Vec::new).extend(columns);
             } else {
-                return Err(meta.error("unknown view attribute, expected `table`, `key`, `embedded` or `databases`"));
+                return Err(meta.error(
+                    "unknown view attribute, expected `table`, `key`, `filterable`, `embedded` or `databases`",
+                ));
             }
             Ok(())
         })?;
@@ -330,10 +345,14 @@ fn parse_target(input: &DeriveInput) -> syn::Result<(Target, Databases)> {
         })?;
         return Ok((Target::Sum { tag, strategy: strategy.unwrap_or(Strategy::Tag), lenient }, databases));
     }
+    if (embedded || table.is_none()) && filterable.is_some() {
+        return Err(syn::Error::new(input.ident.span(), "`filterable` names columns of the `table` of a view"));
+    }
+    let filterable = filterable.unwrap_or_default();
     let target = match (embedded, table) {
         (true, None) if key.is_none() => Target::Embedded,
         (true, _) => return Err(syn::Error::new(input.ident.span(), "an embedded struct has no `table` or `key`")),
-        (false, Some(table)) => Target::View { table, key: key.unwrap_or_else(|| "id".to_string()) },
+        (false, Some(table)) => Target::View { table, key: key.unwrap_or_else(|| "id".to_string()), filterable },
         (false, None) => {
             return Err(syn::Error::new(
                 input.ident.span(),
@@ -477,12 +496,17 @@ fn parse_field(field: &syn::Field, position: usize) -> syn::Result<ViewField> {
                 set(&mut spec, FieldSpec::Child(Box::new(child)), span)?;
             } else if meta.path.is_ident("to_one") {
                 let mut fk = None;
+                let mut join = false;
                 let mut recursion = Recursive::default();
                 meta.parse_nested_meta(|inner| {
                     if inner.path.is_ident("fk") {
                         fk = Some(inner.value()?.parse::<LitStr>()?.value());
+                    } else if inner.path.is_ident("join") {
+                        join = true;
                     } else if !recursion.parse(&inner)? {
-                        return Err(inner.error("unknown `to_one` attribute, expected `fk`, `depth` or `recursive`"));
+                        return Err(
+                            inner.error("unknown `to_one` attribute, expected `fk`, `join`, `depth` or `recursive`")
+                        );
                     }
                     Ok(())
                 })?;
@@ -500,6 +524,13 @@ fn parse_field(field: &syn::Field, position: usize) -> syn::Result<ViewField> {
                     return Err(syn::Error::new(ty.span(), "a `Box` holds an owned view, not an `Arc` or a `Ref`"));
                 }
                 let recursion = recursion.spec();
+                if join && (recursion.is_some() || form == Form::Graph) {
+                    return Err(syn::Error::new(
+                        span,
+                        "`join` selects the referenced row in the query of this view; a recursive reference and a \
+                         reference into a graph load with queries of their own",
+                    ));
+                }
                 if recursion.is_some() && form == Form::Graph {
                     return Err(syn::Error::new(
                         span,
@@ -519,7 +550,7 @@ fn parse_field(field: &syn::Field, position: usize) -> syn::Result<ViewField> {
                         "a recursive reference needs to be an `Option`, `None` at the end of the chain",
                     ));
                 }
-                set(&mut spec, FieldSpec::ToOne { fk, optional, target, form, boxed, recursion }, span)?;
+                set(&mut spec, FieldSpec::ToOne { fk, optional, target, form, boxed, recursion, join }, span)?;
             } else if meta.path.is_ident("embed") {
                 let mut prefix = String::new();
                 if meta.input.peek(syn::token::Paren) {
@@ -843,7 +874,7 @@ fn field_shape(field: &ViewField) -> TokenStream2 {
                 })
             }
         }
-        FieldSpec::ToOne { fk, optional, target, form, recursion, .. } => {
+        FieldSpec::ToOne { fk, optional, target, form, recursion, join, .. } => {
             let graph = *form == Form::Graph;
             let recursion = recursion_tokens(recursion);
             quote! {
@@ -853,6 +884,7 @@ fn field_shape(field: &ViewField) -> TokenStream2 {
                     shape: <#target as __mabat::View>::shape,
                     graph: #graph,
                     recursion: #recursion,
+                    join: #join,
                 }
             }
         }
@@ -1103,7 +1135,10 @@ fn write_value(field: &ViewField, index: usize, value: TokenStream2, scope: Scop
                     let mut links = ::std::vec::Vec::new();
                     #[allow(unused_variables)]
                     for (key, element) in #pairs {
-                        let mut link = __mabat::__private::RowWrite::<__Backend>::new(<#element as __mabat::View>::shape());
+                        let mut link = __mabat::__private::RowWrite::<__Backend>::new(
+                            <#element as __mabat::View>::shape(),
+                            row.batch(),
+                        );
                         link.set_key(::core::option::Option::Some(#target_key));
                         #set_map_key
                         links.push(link);
@@ -1117,7 +1152,8 @@ fn write_value(field: &ViewField, index: usize, value: TokenStream2, scope: Scop
                     #[allow(unused_variables)]
                     for (key, element) in #pairs {
                         #[allow(unused_mut)]
-                        let mut element_row = <#element as __mabat::ViewEncoder<__Backend>>::write(#element_value)?;
+                        let mut element_row =
+                            <#element as __mabat::ViewEncoder<__Backend>>::write(#element_value, row.batch())?;
                         #set_map_key
                         rows.push(element_row);
                     }
@@ -1412,6 +1448,7 @@ fn expand_view(
     ident: &Ident,
     table: &str,
     key: &str,
+    filterable: &[String],
     fields: &[ViewField],
     databases: Databases,
 ) -> syn::Result<TokenStream2> {
@@ -1591,10 +1628,14 @@ fn expand_view(
                 }
 
                 #[allow(unused_variables, unreachable_code)]
-                fn write(&self) -> ::core::result::Result<__mabat::__private::RowWrite<#backend>, __mabat::Error> {
+                fn write(
+                    &self,
+                    batch: bool,
+                ) -> ::core::result::Result<__mabat::__private::RowWrite<#backend>, __mabat::Error> {
                     #[allow(dead_code)]
                     type __Backend = #backend;
-                    let mut value = __mabat::__private::RowWrite::<#backend>::new(<Self as __mabat::View>::shape());
+                    let mut value =
+                        __mabat::__private::RowWrite::<#backend>::new(<Self as __mabat::View>::shape(), batch);
                     #generate
                     let row = &mut value;
                     #(#writes)*
@@ -1609,7 +1650,8 @@ fn expand_view(
                 ) -> ::core::result::Result<__mabat::__private::RowWrite<#backend>, __mabat::Error> {
                     #[allow(dead_code)]
                     type __Backend = #backend;
-                    let mut value = __mabat::__private::RowWrite::<#backend>::new(<Self as __mabat::View>::shape());
+                    let mut value =
+                        __mabat::__private::RowWrite::<#backend>::new(<Self as __mabat::View>::shape(), false);
                     #generate
                     value.update();
                     let row = &mut value;
@@ -1640,6 +1682,7 @@ fn expand_view(
                     table: #table,
                     key_column: #key,
                     fields: &FIELDS,
+                    filterable: &[#(#filterable),*],
                 };
                 &SHAPE
             }
@@ -1951,6 +1994,7 @@ fn expand_sum(
                         table: #table,
                         key_column: #key,
                         fields: &#fields_static,
+                        filterable: &[],
                     };
                     fn #shape_fn() -> &'static __mabat::__private::ViewShape {
                         &#shape_static
@@ -2051,7 +2095,7 @@ fn expand_sum(
                         #pattern => {
                             #write_tag
                             let table = __mabat::__private::variant_table(<Self as __mabat::Embedded>::shape(), #name);
-                            let mut value = __mabat::__private::RowWrite::<__Backend>::new(table);
+                            let mut value = __mabat::__private::RowWrite::<__Backend>::new(table, row.batch());
                             {
                                 let row = &mut value;
                                 #(#writes)*

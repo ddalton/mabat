@@ -1,7 +1,13 @@
+CREATE TABLE person (
+    id BIGINT PRIMARY KEY,
+    name VARCHAR(100) NOT NULL
+);
 CREATE TABLE project (
     id INTEGER PRIMARY KEY,
     name VARCHAR(100) NOT NULL,
-    description TEXT
+    description TEXT,
+    archived BOOLEAN NOT NULL DEFAULT 0,
+    owner_id BIGINT REFERENCES person (id)
 );
 CREATE TABLE task (
     id BIGINT PRIMARY KEY,

@@ -26,13 +26,38 @@ pub(crate) const BATCH_SIZE: usize = 1000;
 /// Decodes a root row of a batch.
 type Decode<B, I> = fn(&<B as sqlx::Database>::Row, &Node<B>) -> Result<I, Error>;
 
-impl<T: View> Load<T> {
+impl<T: View, M> Load<T, M> {
     /// The number of values [`Load::stream`] loads at a time: 1,000 by default, at least 1.
     pub fn batch_size(mut self, size: usize) -> Self {
         self.batch_size = size.max(1);
         self
     }
 
+    /// Load the matching values as JSON objects a batch at a time, as a stream: the fields of
+    /// [`Load::select`], or all fields, as [`Load::json`] writes them, loaded as
+    /// [`Load::stream`] loads values. A view with references into a graph needs a selection.
+    pub fn json_stream<'c, C: Conn>(self, conn: &'c mut C) -> impl Stream<Item = Result<serde_json::Value, Error>> + 'c
+    where
+        T: ViewDecoder<C::Backend>,
+    {
+        let unselected = self.selection.is_none();
+        let start = self.start::<C::Backend>(unselected);
+        batches(start, conn.source(), T::decode_json)
+    }
+
+    /// The load to stream, `None` if no key can match; `graph_refused` refuses views with
+    /// references into a graph.
+    fn start<B: Backend>(self, graph_refused: bool) -> Result<Option<(Prepared, usize)>, Error> {
+        let batch_size = self.batch_size;
+        let Some(load) = self.prepare::<B>()? else { return Ok(None) };
+        if graph_refused && load.plan.has_graph_edges() {
+            return Err(Error::GraphRequired { view: T::shape().name });
+        }
+        Ok(Some((load, batch_size)))
+    }
+}
+
+impl<T: View> Load<T, crate::Typed> {
     /// Load the matching values a batch at a time, as a stream, so that loading many values
     /// does not hold them all in memory.
     ///
@@ -60,31 +85,8 @@ impl<T: View> Load<T> {
     where
         T: ViewDecoder<C::Backend> + 'c,
     {
-        let start = self.typed().and_then(|()| self.start::<C::Backend>(true));
+        let start = self.start::<C::Backend>(true);
         batches(start, conn.source(), T::decode)
-    }
-
-    /// Load the matching values as JSON objects a batch at a time, as a stream: the fields of
-    /// [`Load::select`], or all fields, as [`Load::json`] writes them, loaded as
-    /// [`Load::stream`] loads values. A view with references into a graph needs a selection.
-    pub fn json_stream<'c, C: Conn>(self, conn: &'c mut C) -> impl Stream<Item = Result<serde_json::Value, Error>> + 'c
-    where
-        T: ViewDecoder<C::Backend>,
-    {
-        let unselected = self.selection.is_none();
-        let start = self.start::<C::Backend>(unselected);
-        batches(start, conn.source(), T::decode_json)
-    }
-
-    /// The load to stream, `None` if no key can match; `graph_refused` refuses views with
-    /// references into a graph.
-    fn start<B: Backend>(self, graph_refused: bool) -> Result<Option<(Prepared, usize)>, Error> {
-        let batch_size = self.batch_size;
-        let Some(load) = self.prepare::<B>()? else { return Ok(None) };
-        if graph_refused && load.plan.has_graph_edges() {
-            return Err(Error::GraphRequired { view: T::shape().name });
-        }
-        Ok(Some((load, batch_size)))
     }
 }
 

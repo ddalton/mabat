@@ -3,6 +3,26 @@
   "backend": "SQLite",
   "tables": [
     {
+      "name": "person",
+      "columns": [
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "declared": "BIGINT",
+          "nullable": false
+        },
+        {
+          "name": "name",
+          "type": "TEXT",
+          "declared": "VARCHAR(100)",
+          "nullable": false
+        }
+      ],
+      "primary_key": [
+        "id"
+      ]
+    },
+    {
       "name": "project",
       "columns": [
         {
@@ -23,10 +43,33 @@
           "type": "TEXT",
           "declared": "TEXT",
           "nullable": true
+        },
+        {
+          "name": "archived",
+          "type": "BOOLEAN",
+          "declared": "BOOLEAN",
+          "nullable": false
+        },
+        {
+          "name": "owner_id",
+          "type": "INTEGER",
+          "declared": "BIGINT",
+          "nullable": true
         }
       ],
       "primary_key": [
         "id"
+      ],
+      "foreign_keys": [
+        {
+          "columns": [
+            "owner_id"
+          ],
+          "table": "person",
+          "references": [
+            "id"
+          ]
+        }
       ]
     },
     {

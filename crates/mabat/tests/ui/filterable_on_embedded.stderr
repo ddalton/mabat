@@ -1,0 +1,5 @@
+error: `filterable` names columns of the `table` of a view
+ --> tests/ui/filterable_on_embedded.rs:5:8
+  |
+5 | struct Address {
+  |        ^^^^^^^

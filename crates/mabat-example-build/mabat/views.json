@@ -1,5 +1,5 @@
 {
-  "format": 2,
+  "format": 3,
   "backend": "SQLite",
   "views": [
     {
@@ -15,7 +15,7 @@
           "key_column": "id",
           "generated": true,
           "key_alias": "id",
-          "sql": "SELECT t0.\"id\" AS \"id\",\n       t0.\"name\" AS \"name\",\n       t0.\"description\" AS \"description\"\nFROM \"project\" AS t0",
+          "sql": "SELECT t0.\"id\" AS \"id\",\n       t0.\"name\" AS \"name\",\n       t0.\"description\" AS \"description\",\n       t0.\"owner_id\" AS \"$ref.owner\",\n       t1.\"id\" AS \"owner.id\",\n       t1.\"name\" AS \"owner.name\",\n       t0.\"archived\" AS \"$filter.archived\"\nFROM \"project\" AS t0\nLEFT JOIN \"person\" AS t1 ON t1.\"id\" = t0.\"owner_id\"",
           "columns": [
             {
               "alias": "id",
@@ -54,6 +54,42 @@
                   "TEXT"
                 ]
               }
+            },
+            {
+              "alias": "$ref.owner",
+              "role": "reference",
+              "column": "owner_id"
+            },
+            {
+              "alias": "owner.id",
+              "role": "field",
+              "column": "id",
+              "table": "person",
+              "type": {
+                "rust": "i64",
+                "sql": "INTEGER",
+                "accepts": [
+                  "INTEGER"
+                ]
+              }
+            },
+            {
+              "alias": "owner.name",
+              "role": "field",
+              "column": "name",
+              "table": "person",
+              "type": {
+                "rust": "String",
+                "sql": "TEXT",
+                "accepts": [
+                  "TEXT"
+                ]
+              }
+            },
+            {
+              "alias": "$filter.archived",
+              "role": "filter",
+              "column": "archived"
             }
           ]
         },

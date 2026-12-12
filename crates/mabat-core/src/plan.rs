@@ -20,9 +20,12 @@ use crate::shape::{
     Child, EmbeddedKind, EmbeddedShape, Field, FieldKind, OrderBy, Recursion, SumShape, SumStrategy, Through,
     VariantData, ViewShape,
 };
-use crate::{INDEX_ALIAS, KEY_ALIAS, MAP_KEY_ALIAS, PARENT_ALIAS, REF_ALIAS_PREFIX, ROOT_QUERY, TAG_ALIAS};
+use crate::{
+    FILTER_ALIAS_PREFIX, INDEX_ALIAS, KEY_ALIAS, MAP_KEY_ALIAS, PARENT_ALIAS, REF_ALIAS_PREFIX, ROOT_QUERY, TAG_ALIAS,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum PlanError {
     #[error(
         "{view} at `{path}` refers back to {view}; add `depth = n` or `recursive = \"cte\"` to the `child` or \
@@ -35,6 +38,8 @@ pub enum PlanError {
     UnsupportedEmbedded { view: &'static str, field: String, kind: &'static str },
     #[error("{view} at `{path}`: cannot select `{field}`: {reason}")]
     Selection { view: &'static str, path: String, field: String, reason: &'static str },
+    #[error("{view} at `{path}`: `join` cannot select {target} in the query of {view}: {reason}")]
+    UnsupportedJoin { view: &'static str, path: String, target: &'static str, reason: &'static str },
 }
 
 /// A query in the plan of a view.
@@ -55,6 +60,10 @@ pub struct QueryPlan {
     /// For a recursive collection loaded with one query: the query selects all levels with
     /// `WITH RECURSIVE`, and its recursive field is a [`ChildQuery::Same`].
     pub cte: Option<Cte>,
+    /// The tables of the to-one references that this query selects itself, with a `LEFT JOIN`
+    /// each (`to_one(.., join)`): their columns are in [`QueryPlan::columns`], under the path
+    /// of the field, and their plans are [`ChildQuery::Joined`].
+    pub joins: Vec<Join>,
     pub children: Vec<ChildPlan>,
     /// Whether each field of the view is loaded, by its index in [`ViewShape::fields`]: all
     /// of them, unless the plan is of a [`Selection`].
@@ -62,6 +71,25 @@ pub struct QueryPlan {
     /// The aliases of the selected computed fields, which the generated SQL does not select:
     /// only SQL of the load or an override does (see [`FieldKind::Computed`]).
     pub computed: Vec<String>,
+    /// The columns a filter or an order of the query may name, each with the alias an override
+    /// selects it as: the columns of the view's fields, selected by the plan or not, and for a
+    /// query that takes filters (the root query and to-many queries) the view's
+    /// [filterable](ViewShape::filterable) columns, as `$filter.<column>`. A filter by another
+    /// column would stop working when the query is overridden, see
+    /// [`QueryPlan::filter_alias`].
+    pub filter_columns: Vec<SelectColumn>,
+}
+
+/// The table of a to-one reference selected by the query of the view that references it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Join {
+    /// The table of the referenced view, and its key column.
+    pub table: &'static str,
+    pub key_column: &'static str,
+    /// The column of the query's table that references it.
+    pub fk: &'static str,
+    /// The prefix of the aliases of its columns: the name of the field and a dot.
+    pub alias_prefix: String,
 }
 
 /// A recursive collection or to-one reference loaded with one `WITH RECURSIVE` query.
@@ -112,6 +140,11 @@ pub enum ChildQuery {
     /// By the same query, which selects all levels of a recursive collection, see
     /// [`QueryPlan::cte`].
     Same,
+    /// By the query of the parent, which joins the table of a to-one reference
+    /// ([`QueryPlan::joins`]): the plan says how the referenced rows are decoded, from the
+    /// columns whose aliases start with the name of the field. It is not a query, so it has no
+    /// name and no override: an override of the parent query selects its columns.
+    Joined(Box<QueryPlan>),
 }
 
 impl ChildPlan {
@@ -133,6 +166,9 @@ pub struct SelectColumn {
     pub as_text: bool,
     /// A column of the link table of a many-to-many collection, not of the view's table.
     pub from_link: bool,
+    /// A column of a joined table, by its index in [`QueryPlan::joins`], not of the view's
+    /// table.
+    pub join: Option<usize>,
 }
 
 /// An enum stored in the rows of a query.
@@ -153,7 +189,7 @@ pub struct VariantPlan {
 
 impl SelectColumn {
     fn new(column: impl Into<String>, alias: impl Into<String>) -> SelectColumn {
-        SelectColumn { column: column.into(), alias: alias.into(), as_text: false, from_link: false }
+        SelectColumn { column: column.into(), alias: alias.into(), as_text: false, from_link: false, join: None }
     }
 
     fn link(column: impl Into<String>, alias: impl Into<String>) -> SelectColumn {
@@ -279,6 +315,7 @@ impl QueryPlan {
 
         let mut sums = Vec::new();
         let mut variants = Vec::new();
+        let mut joins = Vec::new();
         let mut children = Vec::new();
         let mut computed = Vec::new();
         let mut selected = Vec::with_capacity(shape.fields.len());
@@ -329,9 +366,53 @@ impl QueryPlan {
                     };
                     children.push(ChildPlan { field_index, variant: None, query: Self::child_query(entry, stack)? });
                 }
-                FieldKind::ToOne { fk, shape: target, graph, recursion, .. } => {
+                FieldKind::ToOne { fk, shape: target, graph, recursion, join, .. } => {
                     let ref_alias = format!("{REF_ALIAS_PREFIX}{}", field.name);
                     columns.push(SelectColumn::new(*fk, ref_alias.clone()));
+                    if *join {
+                        let target = target();
+                        let error = |reason| PlanError::UnsupportedJoin {
+                            view: shape.name,
+                            path: field_path.clone(),
+                            target: target.name,
+                            reason,
+                        };
+                        if *graph || recursion.is_some() {
+                            return Err(error(
+                                "a recursive reference or a reference into a graph has a query of its own",
+                            ));
+                        }
+                        let frame = Frame { graph: false, entered_by: Some(address(field)), recursion: None };
+                        stack.push(frame);
+                        let link = Link::ToOne { ref_alias };
+                        let joined =
+                            Self::build_inner(target, field_path.clone(), link, Vec::new(), None, nested, stack);
+                        stack.pop();
+                        let joined = joined?;
+                        // Only the row of the referenced view is joined: what it references or
+                        // contains would need the keys of the joined rows
+                        if !joined.children.is_empty() {
+                            return Err(error(
+                                "the referenced view has collections, references or variant tables of its own; \
+                                 remove `join` to load it with a query",
+                            ));
+                        }
+                        let alias_prefix = format!("{}.", field.name);
+                        for column in &joined.columns {
+                            columns.push(SelectColumn {
+                                alias: format!("{alias_prefix}{}", column.alias),
+                                join: Some(joins.len()),
+                                ..column.clone()
+                            });
+                        }
+                        joins.push(Join { table: target.table, key_column: target.key_column, fk, alias_prefix });
+                        children.push(ChildPlan {
+                            field_index,
+                            variant: None,
+                            query: ChildQuery::Joined(Box::new(joined)),
+                        });
+                        continue;
+                    }
                     let entry = Entry {
                         shape: target(),
                         path: field_path,
@@ -398,7 +479,75 @@ impl QueryPlan {
             key_alias = field.name.to_string();
         }
 
-        Ok(QueryPlan { shape, path, link, key_alias, columns, order_by, sums, cte, children, selected, computed })
+        let filter_columns = Self::filter_columns(shape, &link, cte.is_some(), &columns);
+        Ok(QueryPlan {
+            shape,
+            path,
+            link,
+            key_alias,
+            columns,
+            order_by,
+            sums,
+            cte,
+            joins,
+            children,
+            selected,
+            computed,
+            filter_columns,
+        })
+    }
+
+    /// The columns filters may name, see [`QueryPlan::filter_columns`]: what the plan selects,
+    /// then the columns of the fields a selection left out, which an override selects all the
+    /// same, then the filterable columns.
+    fn filter_columns(
+        shape: &'static ViewShape,
+        link: &Link,
+        cte: bool,
+        selected: &[SelectColumn],
+    ) -> Vec<SelectColumn> {
+        let mut all = Vec::new();
+        let (mut sums, mut variants) = (Vec::new(), Vec::new());
+        for field in shape.fields {
+            match &field.kind {
+                FieldKind::Column { column, .. } => all.push(SelectColumn::new(*column, field.name)),
+                FieldKind::Computed { .. } => all.push(SelectColumn::new(field.name, field.name)),
+                FieldKind::Embedded { column_prefix, shape: embedded } => {
+                    let mut row = Row { view: shape, columns: &mut all, sums: &mut sums, variants: &mut variants };
+                    // What cannot be planned was reported for the selected fields, or is not loaded
+                    let _ = row.add_embedded(embedded(), column_prefix, &format!("{}.", field.name), Some((0, "")));
+                }
+                FieldKind::ToOne { fk, .. } => {
+                    all.push(SelectColumn::new(*fk, format!("{REF_ALIAS_PREFIX}{}", field.name)));
+                }
+                FieldKind::Child(_) => {}
+            }
+        }
+        // Only the root query and to-many queries take filters
+        if matches!(link, Link::Root) || (matches!(link, Link::Child { .. }) && !cte) {
+            all.extend(shape.filterable.iter().map(|c| SelectColumn::new(*c, format!("{FILTER_ALIAS_PREFIX}{c}"))));
+        }
+        // The columns of joined tables are not columns of the view's table
+        let mut columns: Vec<SelectColumn> = selected.iter().filter(|c| c.join.is_none()).cloned().collect();
+        for column in all {
+            if !columns.iter().any(|c| c.column == column.column) {
+                columns.push(column);
+            }
+        }
+        columns
+    }
+
+    /// The alias an override of the query selects `column` as, for a filter or an order that
+    /// names it: `None` for a column that is neither a field's nor filterable, which only the
+    /// generated query can filter by.
+    pub fn filter_alias(&self, column: &str) -> Option<&str> {
+        self.filter_columns.iter().find(|c| c.column == column).map(|c| c.alias.as_str())
+    }
+
+    /// The filterable columns that no field holds, which an override selects as
+    /// `$filter.<column>`: `(column, alias)`.
+    pub fn filter_only(&self) -> impl Iterator<Item = &SelectColumn> {
+        self.filter_columns.iter().filter(|c| c.alias.starts_with(FILTER_ALIAS_PREFIX))
     }
 
     /// Plan the query of a child field, or find that it repeats a query above.
@@ -509,6 +658,10 @@ impl QueryPlan {
                     let field = self.shape.fields[child.field_index].name;
                     let _ = writeln!(out, "{indent}  {field}: all levels in this query");
                 }
+                ChildQuery::Joined(plan) => {
+                    let field = self.shape.fields[child.field_index].name;
+                    let _ = writeln!(out, "{indent}  {field}: {} joined in this query", plan.shape.name);
+                }
             }
         }
     }
@@ -561,6 +714,7 @@ impl Row<'_> {
             alias: tag_alias.clone(),
             as_text: true,
             from_link: false,
+            join: None,
         });
 
         if sum.strategy == SumStrategy::TablePerVariant {
@@ -677,7 +831,7 @@ mod tests {
 
     static PERSON_FIELDS: [Field; 1] =
         [Field { name: "name", kind: FieldKind::Column { column: "full_name", ty: ValueType::TEXT } }];
-    static PERSON: ViewShape = ViewShape { name: "Person", table: "person", key_column: "id", fields: &PERSON_FIELDS };
+    static PERSON: ViewShape = ViewShape::new("Person", "person", "id", &PERSON_FIELDS);
 
     static ADDRESS_FIELDS: [Field; 2] = [
         Field { name: "street", kind: FieldKind::Column { column: "street", ty: ValueType::TEXT } },
@@ -698,6 +852,7 @@ mod tests {
                 shape: || &PERSON,
                 graph: false,
                 recursion: None,
+                join: false,
             },
         },
         Field {
@@ -705,15 +860,15 @@ mod tests {
             kind: FieldKind::Child(Child { order_by: &CHILD_ORDER, ..Child::new("parent_id", || &SUBTASK) }),
         },
     ];
-    static TASK: ViewShape = ViewShape { name: "Task", table: "task", key_column: "id", fields: &TASK_FIELDS };
+    static TASK: ViewShape = ViewShape::new("Task", "task", "id", &TASK_FIELDS);
 
     static SUBTASK_FIELDS: [Field; 1] =
         [Field { name: "name", kind: FieldKind::Column { column: "name", ty: ValueType::TEXT } }];
-    static SUBTASK: ViewShape = ViewShape { name: "Subtask", table: "task", key_column: "id", fields: &SUBTASK_FIELDS };
+    static SUBTASK: ViewShape = ViewShape::new("Subtask", "task", "id", &SUBTASK_FIELDS);
 
     static LOOP_FIELDS: [Field; 1] =
         [Field { name: "children", kind: FieldKind::Child(Child::new("parent_id", || &LOOP)) }];
-    static LOOP: ViewShape = ViewShape { name: "Loop", table: "task", key_column: "id", fields: &LOOP_FIELDS };
+    static LOOP: ViewShape = ViewShape::new("Loop", "task", "id", &LOOP_FIELDS);
 
     fn aliases(plan: &QueryPlan) -> Vec<&str> {
         plan.columns.iter().map(|c| c.alias.as_str()).collect()
@@ -750,7 +905,7 @@ mod tests {
         Field { name: "code", kind: FieldKind::Column { column: "code", ty: ValueType::TEXT } },
         Field { name: "label", kind: FieldKind::Column { column: "label", ty: ValueType::TEXT } },
     ];
-    static KEYED: ViewShape = ViewShape { name: "Keyed", table: "tag", key_column: "code", fields: &KEYED_FIELDS };
+    static KEYED: ViewShape = ViewShape::new("Keyed", "tag", "code", &KEYED_FIELDS);
 
     #[test]
     fn key_field_is_selected_once() {
@@ -871,7 +1026,7 @@ mod tests {
     };
     static ISSUE_FIELDS: [Field; 1] =
         [Field { name: "status", kind: FieldKind::Embedded { column_prefix: "status_", shape: || &STATUS } }];
-    static ISSUE: ViewShape = ViewShape { name: "Issue", table: "issue", key_column: "id", fields: &ISSUE_FIELDS };
+    static ISSUE: ViewShape = ViewShape::new("Issue", "issue", "id", &ISSUE_FIELDS);
 
     #[test]
     fn enums_in_the_row() {
@@ -931,8 +1086,7 @@ mod tests {
     // enum Payment { Card { last4 } in card_payment, Cash } stored in a table per variant
     static CARD_FIELDS: [Field; 1] =
         [Field { name: "last4", kind: FieldKind::Column { column: "last4", ty: ValueType::TEXT } }];
-    static CARD: ViewShape =
-        ViewShape { name: "Payment::Card", table: "card_payment", key_column: "payment_id", fields: &CARD_FIELDS };
+    static CARD: ViewShape = ViewShape::new("Payment::Card", "card_payment", "payment_id", &CARD_FIELDS);
     static PAYMENT_VARIANTS: [Variant; 2] = [
         Variant { name: "Card", tag_value: "card", data: VariantData::Table { shape: || &CARD } },
         Variant { name: "Cash", tag_value: "cash", data: VariantData::Unit },
@@ -948,8 +1102,7 @@ mod tests {
     };
     static ORDER_FIELDS: [Field; 1] =
         [Field { name: "payment", kind: FieldKind::Embedded { column_prefix: "payment_", shape: || &PAYMENT } }];
-    static ORDER_VIEW: ViewShape =
-        ViewShape { name: "Order", table: "orders", key_column: "id", fields: &ORDER_FIELDS };
+    static ORDER_VIEW: ViewShape = ViewShape::new("Order", "orders", "id", &ORDER_FIELDS);
 
     #[test]
     fn variant_tables_are_child_queries() {
@@ -976,8 +1129,7 @@ mod tests {
         EmbeddedShape { name: "Wrapper", kind: EmbeddedKind::Product { fields: &WRAPPER_FIELDS } };
     static WRAPPED_FIELDS: [Field; 1] =
         [Field { name: "wrapper", kind: FieldKind::Embedded { column_prefix: "", shape: || &WRAPPER } }];
-    static WRAPPED: ViewShape =
-        ViewShape { name: "Wrapped", table: "orders", key_column: "id", fields: &WRAPPED_FIELDS };
+    static WRAPPED: ViewShape = ViewShape::new("Wrapped", "orders", "id", &WRAPPED_FIELDS);
 
     #[test]
     fn variant_tables_need_to_be_fields_of_a_view() {
@@ -994,8 +1146,7 @@ mod tests {
     // Lists placed by an index on a link table, and maps keyed by a column
     static DEPENDANT_FIELDS: [Field; 1] =
         [Field { name: "name", kind: FieldKind::Column { column: "name", ty: ValueType::TEXT } }];
-    static DEPENDANT: ViewShape =
-        ViewShape { name: "Dependant", table: "task", key_column: "id", fields: &DEPENDANT_FIELDS };
+    static DEPENDANT: ViewShape = ViewShape::new("Dependant", "task", "id", &DEPENDANT_FIELDS);
     static PROJECT_FIELDS: [Field; 2] = [
         Field {
             name: "dependants",
@@ -1010,7 +1161,7 @@ mod tests {
             kind: FieldKind::Child(Child { map_key: Some("name"), ..Child::new("project_id", || &DEPENDANT) }),
         },
     ];
-    static PROJECT: ViewShape = ViewShape { name: "Project", table: "task", key_column: "id", fields: &PROJECT_FIELDS };
+    static PROJECT: ViewShape = ViewShape::new("Project", "task", "id", &PROJECT_FIELDS);
 
     #[test]
     fn link_tables_indices_and_map_keys() {
@@ -1040,7 +1191,7 @@ mod tests {
             kind: FieldKind::Child(Child { recursion: Some(Recursion::Depth(3)), ..Child::new("parent_id", || &TREE) }),
         },
     ];
-    static TREE: ViewShape = ViewShape { name: "Tree", table: "task", key_column: "id", fields: &TREE_FIELDS };
+    static TREE: ViewShape = ViewShape::new("Tree", "task", "id", &TREE_FIELDS);
     static CTE_TREE_FIELDS: [Field; 1] = [Field {
         name: "children",
         kind: FieldKind::Child(Child {
@@ -1048,8 +1199,7 @@ mod tests {
             ..Child::new("parent_id", || &CTE_TREE)
         }),
     }];
-    static CTE_TREE: ViewShape =
-        ViewShape { name: "CteTree", table: "task", key_column: "id", fields: &CTE_TREE_FIELDS };
+    static CTE_TREE: ViewShape = ViewShape::new("CteTree", "task", "id", &CTE_TREE_FIELDS);
 
     // struct Crumb { parent: Option<Box<Crumb>> }, level by level, in one query, and both
     static CRUMB_FIELDS: [Field; 1] = [Field {
@@ -1060,9 +1210,10 @@ mod tests {
             shape: || &CRUMB,
             graph: false,
             recursion: Some(Recursion::Depth(2)),
+            join: false,
         },
     }];
-    static CRUMB: ViewShape = ViewShape { name: "Crumb", table: "category", key_column: "id", fields: &CRUMB_FIELDS };
+    static CRUMB: ViewShape = ViewShape::new("Crumb", "category", "id", &CRUMB_FIELDS);
     static CTE_CRUMB_FIELDS: [Field; 1] = [Field {
         name: "parent",
         kind: FieldKind::ToOne {
@@ -1071,10 +1222,10 @@ mod tests {
             shape: || &CTE_CRUMB,
             graph: false,
             recursion: Some(Recursion::Cte { depth: None }),
+            join: false,
         },
     }];
-    static CTE_CRUMB: ViewShape =
-        ViewShape { name: "CteCrumb", table: "category", key_column: "id", fields: &CTE_CRUMB_FIELDS };
+    static CTE_CRUMB: ViewShape = ViewShape::new("CteCrumb", "category", "id", &CTE_CRUMB_FIELDS);
     static LIMITED_CRUMB_FIELDS: [Field; 1] = [Field {
         name: "parent",
         kind: FieldKind::ToOne {
@@ -1083,10 +1234,10 @@ mod tests {
             shape: || &LIMITED_CRUMB,
             graph: false,
             recursion: Some(Recursion::Cte { depth: Some(3) }),
+            join: false,
         },
     }];
-    static LIMITED_CRUMB: ViewShape =
-        ViewShape { name: "LimitedCrumb", table: "category", key_column: "id", fields: &LIMITED_CRUMB_FIELDS };
+    static LIMITED_CRUMB: ViewShape = ViewShape::new("LimitedCrumb", "category", "id", &LIMITED_CRUMB_FIELDS);
 
     #[test]
     fn recursive_references() {
@@ -1144,19 +1295,19 @@ mod tests {
 
     // A -> bs -> B -> as (depth 4) -> A: a cycle through two views
     static A_FIELDS: [Field; 1] = [Field { name: "bs", kind: FieldKind::Child(Child::new("a_id", || &B)) }];
-    static A: ViewShape = ViewShape { name: "A", table: "a", key_column: "id", fields: &A_FIELDS };
+    static A: ViewShape = ViewShape::new("A", "a", "id", &A_FIELDS);
     static B_FIELDS: [Field; 1] = [Field {
         name: "as",
         kind: FieldKind::Child(Child { recursion: Some(Recursion::Depth(4)), ..Child::new("b_id", || &A) }),
     }];
-    static B: ViewShape = ViewShape { name: "B", table: "b", key_column: "id", fields: &B_FIELDS };
+    static B: ViewShape = ViewShape::new("B", "b", "id", &B_FIELDS);
     static C_FIELDS: [Field; 1] = [Field {
         name: "ds",
         kind: FieldKind::Child(Child { recursion: Some(Recursion::Cte { depth: None }), ..Child::new("c_id", || &D) }),
     }];
-    static C: ViewShape = ViewShape { name: "C", table: "c", key_column: "id", fields: &C_FIELDS };
+    static C: ViewShape = ViewShape::new("C", "c", "id", &C_FIELDS);
     static D_FIELDS: [Field; 1] = [Field { name: "cs", kind: FieldKind::Child(Child::new("d_id", || &C)) }];
-    static D: ViewShape = ViewShape { name: "D", table: "d", key_column: "id", fields: &D_FIELDS };
+    static D: ViewShape = ViewShape::new("D", "d", "id", &D_FIELDS);
 
     #[test]
     fn cycles_through_several_views() {
@@ -1174,11 +1325,18 @@ mod tests {
     static NODE_FIELDS: [Field; 2] = [
         Field {
             name: "parent",
-            kind: FieldKind::ToOne { fk: "parent_id", optional: true, shape: || &NODE, graph: true, recursion: None },
+            kind: FieldKind::ToOne {
+                fk: "parent_id",
+                optional: true,
+                shape: || &NODE,
+                graph: true,
+                recursion: None,
+                join: false,
+            },
         },
         Field { name: "children", kind: FieldKind::Child(Child { graph: true, ..Child::new("parent_id", || &NODE) }) },
     ];
-    static NODE: ViewShape = ViewShape { name: "Node", table: "task", key_column: "id", fields: &NODE_FIELDS };
+    static NODE: ViewShape = ViewShape::new("Node", "task", "id", &NODE_FIELDS);
 
     #[test]
     fn graph_cycles_need_no_annotation() {

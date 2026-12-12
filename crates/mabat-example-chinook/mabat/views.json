@@ -1,5 +1,5 @@
 {
-  "format": 2,
+  "format": 3,
   "backend": "SQLite",
   "views": [
     {
@@ -850,7 +850,7 @@
           "table": "employee",
           "key_column": "employee_id",
           "key_alias": "employee_id",
-          "sql": "SELECT t0.\"employee_id\" AS \"employee_id\",\n       t0.\"first_name\" AS \"first_name\",\n       t0.\"last_name\" AS \"last_name\",\n       t0.\"title\" AS \"title\"\nFROM \"employee\" AS t0",
+          "sql": "SELECT t0.\"employee_id\" AS \"employee_id\",\n       t0.\"first_name\" AS \"first_name\",\n       t0.\"last_name\" AS \"last_name\",\n       t0.\"title\" AS \"title\",\n       t0.\"reports_to\" AS \"$filter.reports_to\"\nFROM \"employee\" AS t0",
           "columns": [
             {
               "alias": "employee_id",
@@ -900,6 +900,11 @@
                   "TEXT"
                 ]
               }
+            },
+            {
+              "alias": "$filter.reports_to",
+              "role": "filter",
+              "column": "reports_to"
             }
           ]
         },

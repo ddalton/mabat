@@ -85,6 +85,9 @@ let total = mabat::load::<TaskView>().filter(col("status").eq("open")).count(&mu
 println!("{}", mabat::plan::<TaskView>()?.explain());
 ```
 
+A reference to a plain row can ride in its view's own query instead of a query of its own,
+`#[view(to_one(fk = "assignee_id", join))]`, and a table in another schema is `table = "sales.task"`.
+
 ## A complete example
 
 [`crates/mabat-example-chinook`](https://github.com/ddalton/mabat/tree/main/crates/mabat-example-chinook) is a
@@ -527,6 +530,12 @@ error[M0102]: override for TaskView.children.notes does not match the view
   refusing to start.
 - `mabat.reload(&mut conn)` reads the files again and, if they changed and pass the checks, puts them in use
   atomically. An invalid change never replaces a working query.
+- **An override never breaks a filter.** A registry's loads filter and order only by columns every override
+  selects: the columns of the view's fields, and those it declares with `#[view(filterable = "status")]`, which an
+  override selects as `$filter.status`. Another column is refused before any override exists
+  (`Error::ColumnNotSelected`), not on the day one is added.
+- Load through the registry (`mabat.load`) wherever there is one: the free function `mabat::load` runs the
+  generated queries only and ignores the override files.
 
 ### Checking overrides without the application
 

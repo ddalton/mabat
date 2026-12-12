@@ -67,6 +67,22 @@ fn a_schema_that_no_longer_matches_fails_the_build() {
         )]
     );
 
+    // So does a column of a joined reference's table, or a filterable column, that is gone
+    let mut snapshot = mabat_check::Snapshot::from_json(&json).unwrap();
+    let person = snapshot.tables.iter_mut().find(|t| t.name == "person").unwrap();
+    person.columns.retain(|c| c.name != "name");
+    let project = snapshot.tables.iter_mut().find(|t| t.name == "project").unwrap();
+    project.columns.retain(|c| c.name != "archived");
+    std::fs::write(&snapshot_path, snapshot.to_json()).unwrap();
+    let Outcome::Checked(report) = mabat_check::build(Path::new("mabat/views.json"), &snapshot_path).check().unwrap()
+    else {
+        panic!("not checked")
+    };
+    let errors = report.to_string();
+    assert_eq!(report.errors().count(), 2, "{report}");
+    assert!(errors.contains("ProjectView.$root: column `person.name` is not in the schema"), "{report}");
+    assert!(errors.contains("ProjectView.$root: column `project.archived` is not in the schema"), "{report}");
+
     // Before the manifest test first writes the manifest, nothing is checked
     let missing = mabat_check::build(dir.join("views.json"), &snapshot_path).check().unwrap();
     assert!(matches!(missing, Outcome::Missing(_)));

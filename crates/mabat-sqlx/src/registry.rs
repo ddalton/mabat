@@ -502,6 +502,9 @@ fn explain_query(out: &mut String, plan: &QueryPlan, overrides: &Overrides, dept
             ChildQuery::Same => {
                 let _ = writeln!(out, "{indent}  {field}: all levels in this query");
             }
+            ChildQuery::Joined(joined) => {
+                let _ = writeln!(out, "{indent}  {field}: {} joined in this query", joined.shape.name);
+            }
         }
     }
 }

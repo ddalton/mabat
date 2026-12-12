@@ -45,6 +45,12 @@ impl Dialect {
         }
     }
 
+    /// Quote the name of a table. A name qualified by its schema (or on MySQL its database),
+    /// `sales.order`, is quoted part by part: `"sales"."order"`.
+    pub fn quote_table(self, table: &str) -> String {
+        table.split('.').map(|part| self.quote(part)).collect::<Vec<_>>().join(".")
+    }
+
     /// Whether keys and lists are bound as one array parameter.
     pub fn binds_arrays(self) -> bool {
         self == Dialect::Postgres
@@ -121,16 +127,25 @@ pub struct Render {
     /// On MySQL and SQLite, write the keys as the [`KEYS_TOKEN`] placeholder of override
     /// files, for scaffolding and the manifest.
     pub keys_token: bool,
+    /// Also select the filterable columns that no field holds, as `$filter.<column>`: the SQL
+    /// of the manifest, which an override is scaffolded from and has to select them. The
+    /// query that runs leaves them out, as it filters by the columns of its table.
+    pub filter_columns: bool,
 }
 
 impl Render {
     pub const fn new(dialect: Dialect) -> Render {
-        Render { dialect, layout: Layout::Line, keys: 1, keys_token: false }
+        Render { dialect, layout: Layout::Line, keys: 1, keys_token: false, filter_columns: false }
     }
 
     /// Write the keys as the [`KEYS_TOKEN`] placeholder on MySQL and SQLite.
     pub const fn with_keys_token(self) -> Render {
         Render { keys_token: true, ..self }
+    }
+
+    /// Also select the filterable columns, see [`Render::filter_columns`].
+    pub const fn with_filter_columns(self) -> Render {
+        Render { filter_columns: true, ..self }
     }
 
     /// `expr` is one of the keys, see [`Dialect::keys_condition`].
@@ -270,7 +285,7 @@ pub fn render(plan: &QueryPlan, root: &RootOptions, render: &Render) -> String {
     };
     let dialect = render.dialect;
     let q = |ident: &str| render.quote(ident);
-    let table = q(plan.shape.table);
+    let table = dialect.quote_table(plan.shape.table);
     let key = q(plan.shape.key_column);
     let mut sql = String::new();
     if let Some(cte) = &plan.cte {
@@ -340,10 +355,19 @@ pub fn render(plan: &QueryPlan, root: &RootOptions, render: &Render) -> String {
         if i > 0 {
             sql.push_str(column_separator);
         }
-        let source = if column.from_link { LINK_ALIAS } else { TABLE_ALIAS };
+        let source = match column.join {
+            Some(join) => join_alias(join),
+            None if column.from_link => LINK_ALIAS.to_string(),
+            None => TABLE_ALIAS.to_string(),
+        };
         let expr = format!("{source}.{}", q(&column.column));
         let expr = if column.as_text { dialect.text(&expr) } else { expr };
         let _ = write!(sql, "{expr} AS {}", q(&column.alias));
+    }
+    if render.filter_columns {
+        for column in plan.filter_only() {
+            let _ = write!(sql, "{column_separator}{TABLE_ALIAS}.{} AS {}", q(&column.column), q(&column.alias));
+        }
     }
     if let (true, Some(fk)) = (paged, &child) {
         // The number of each row among the rows of its parent
@@ -369,8 +393,20 @@ pub fn render(plan: &QueryPlan, root: &RootOptions, render: &Render) -> String {
         let _ = write!(
             sql,
             " JOIN {} AS {LINK_ALIAS} ON {LINK_ALIAS}.{} = {TABLE_ALIAS}.{key}",
-            q(through.table),
+            dialect.quote_table(through.table),
             q(through.target)
+        );
+    }
+    // The rows of the to-one references the query selects itself; a reference to no row, or
+    // to a row that is gone, selects NULLs
+    for (i, join) in plan.joins.iter().enumerate() {
+        let alias = join_alias(i);
+        let _ = write!(
+            sql,
+            "{clause}LEFT JOIN {} AS {alias} ON {alias}.{} = {TABLE_ALIAS}.{}",
+            dialect.quote_table(join.table),
+            q(join.key_column),
+            q(join.fk)
         );
     }
 
@@ -412,6 +448,12 @@ pub fn render(plan: &QueryPlan, root: &RootOptions, render: &Render) -> String {
     }
 
     sql
+}
+
+/// The alias of a joined table, by its index in [`QueryPlan::joins`]: `t1`, `t2`, … after the
+/// query's own table, [`TABLE_ALIAS`].
+fn join_alias(join: usize) -> String {
+    format!("t{}", join + 1)
 }
 
 /// Append `LIMIT` and `OFFSET`.
@@ -676,7 +718,8 @@ pub fn count<'a>(
 ) -> Result<String, &'a str> {
     match override_sql {
         None => {
-            let mut sql = format!("SELECT count(*) FROM {} AS {TABLE_ALIAS}", render.quote(plan.shape.table));
+            let mut sql =
+                format!("SELECT count(*) FROM {} AS {TABLE_ALIAS}", render.dialect.quote_table(plan.shape.table));
             let key = format!("{TABLE_ALIAS}.{}", render.quote(plan.shape.key_column));
             let column = |name: &str| Some(format!("{TABLE_ALIAS}.{}", render.quote(name)));
             if let Some(conditions) = root.conditions(render, &key, root.by_keys, &column)? {
@@ -712,7 +755,10 @@ pub fn keys<'a>(
     let (mut sql, key, source): (String, String, &str) = match override_sql {
         None => {
             let key = format!("{TABLE_ALIAS}.{}", render.quote(plan.shape.key_column));
-            let sql = format!("SELECT {key} AS {alias} FROM {} AS {TABLE_ALIAS}", render.quote(plan.shape.table));
+            let sql = format!(
+                "SELECT {key} AS {alias} FROM {} AS {TABLE_ALIAS}",
+                render.dialect.quote_table(plan.shape.table)
+            );
             (sql, key, TABLE_ALIAS)
         }
         Some((override_sql, _)) => {
@@ -744,10 +790,7 @@ pub fn keys<'a>(
 /// The reference to a column of the view's table in an override used as a subquery: the
 /// alias it is selected as. A computed field is selected by its name.
 fn override_column(plan: &QueryPlan, column: &str, dialect: Dialect) -> Option<String> {
-    let alias = match plan.columns.iter().find(|c| c.column == column) {
-        Some(selected) => &selected.alias,
-        None => plan.computed.iter().find(|alias| *alias == column)?,
-    };
+    let alias = plan.filter_alias(column)?;
     Some(format!("{OVERRIDE_ALIAS}.{}", dialect.quote(alias)))
 }
 
@@ -762,14 +805,14 @@ mod tests {
 
     static ITEM_FIELDS: [Field; 1] =
         [Field { name: "label", kind: FieldKind::Column { column: "my \"label\"", ty: ValueType::TEXT } }];
-    static ITEM: ViewShape = ViewShape { name: "Item", table: "item", key_column: "id", fields: &ITEM_FIELDS };
+    static ITEM: ViewShape = ViewShape::new("Item", "item", "id", &ITEM_FIELDS);
 
     static ORDER: [OrderBy; 1] = [OrderBy::asc("position")];
     static LIST_FIELDS: [Field; 1] = [Field {
         name: "items",
         kind: FieldKind::Child(Child { order_by: &ORDER, ..Child::new("list_id", || &ITEM) }),
     }];
-    static LIST: ViewShape = ViewShape { name: "List", table: "list", key_column: "id", fields: &LIST_FIELDS };
+    static LIST: ViewShape = ViewShape::new("List", "list", "id", &LIST_FIELDS);
 
     #[test]
     fn keys_of_the_root_query() {
@@ -1061,7 +1104,7 @@ mod tests {
                 ..Child::new("parent_id", || &TREE)
             }),
         }];
-        static TREE: ViewShape = ViewShape { name: "Tree", table: "node", key_column: "id", fields: &TREE_FIELDS };
+        static TREE: ViewShape = ViewShape::new("Tree", "node", "id", &TREE_FIELDS);
         let plan = QueryPlan::build(&TREE).unwrap();
         let level = plan.children[0].plan().unwrap();
         let mysql = render(level, &RootOptions::default(), &Render::new(Dialect::MySql).with_keys(2));
